@@ -24,13 +24,15 @@ import {
   FiMic,
   FiImage,
   FiChevronLeft,
-  FiChevronRight
+  FiChevronRight,
+  FiBookOpen
 } from "react-icons/fi";
 import Swal from "sweetalert2";
 import ProductInfoModal from "../ProductInfoModal";
 import PhotoshopColorPicker from "../../../components/admin/PhotoshopColorPicker";
 import CategoryManager from "../../../components/admin/CategoryManager";
 import CoverImageCropModal from "../../../components/admin/CoverImageCropModal";
+import MisCursos from "../../MisCursos/MisCursos";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -959,9 +961,11 @@ const FormularioEditarModal = ({
   const [activeScenarioIdx, setActiveScenarioIdx] = useState(0);
   const [activeQuestionIdx, setActiveQuestionIdx] = useState(0);
   const [generatingFromPdf, setGeneratingFromPdf] = useState(false);
+  const [pdfGenerationProgress, setPdfGenerationProgress] = useState(0);
   const [scenarioCountToGenerate, setScenarioCountToGenerate] = useState(5);
   const [lastPdfNameUsed, setLastPdfNameUsed] = useState("");
   const [showStudentPreview, setShowStudentPreview] = useState(false);
+  const [showPurchasedPreviewModal, setShowPurchasedPreviewModal] = useState(false);
 
   const coverInputRef = useRef(null);
   const courseFilesInputRef = useRef(null);
@@ -1134,116 +1138,104 @@ const FormularioEditarModal = ({
   const generateScenariosFromPdfPayload = async ({ pdfBase64, pdfUrl, fileName = "Documento.pdf" }) => {
     if (!pdfBase64 && !pdfUrl) return;
     setGeneratingFromPdf(true);
+    setPdfGenerationProgress(6);
     setLastPdfNameUsed(fileName);
 
+    const estimatedMs = Math.max(5000, scenarioCountToGenerate * 1200);
+    const tickMs = 250;
+    const progressTimer = setInterval(() => {
+      setPdfGenerationProgress((prev) => {
+        if (prev >= 92) return prev;
+        const remaining = 92 - prev;
+        const stepIncrement = Math.max(0.6, (remaining * tickMs) / (estimatedMs * 0.45));
+        return Math.min(92, Number((prev + stepIncrement).toFixed(1)));
+      });
+    }, tickMs);
+
     try {
-      const res = await axios.post(`${API_URL}/api/pronunciation/generate-from-pdf`, {
-        pdfBase64,
-        pdfUrl,
-        fileName,
-        scenarioCount: scenarioCountToGenerate,
-        audience: editado.audience || "estudiantes"
-      });
+      const res = await axios.post(
+        `${API_URL}/api/pronunciation/generate-from-pdf`,
+        {
+          pdfBase64,
+          pdfUrl,
+          fileName,
+          scenarioCount: scenarioCountToGenerate,
+          audience: editado.audience || "estudiantes"
+        },
+        { timeout: 60000 }
+      );
 
-      const generatedScenarios =
-        Array.isArray(res.data?.scenarios) && res.data.scenarios.length > 0
-          ? res.data.scenarios
-          : DEFAULT_HTML_SCENARIOS;
+      const generatedScenarios = Array.isArray(res.data?.scenarios) ? res.data.scenarios : [];
+      if (generatedScenarios.length === 0) {
+        throw new Error("La IA no devolvió escenarios válidos desde el PDF.");
+      }
 
-      setEditado((prev) => {
-        const existing = Array.isArray(prev.speakingActivities) ? prev.speakingActivities : [];
-        const merged = [...existing, ...generatedScenarios].map((sc, i) => ({
-          ...sc,
-          num: String(i + 1).padStart(2, "0")
-        }));
-        return {
-          ...prev,
-          speakingActivities: merged
-        };
-      });
+      clearInterval(progressTimer);
+      setPdfGenerationProgress(100);
 
-      setActiveScenarioIdx(scenarios.length);
+      const existing = Array.isArray(editado.speakingActivities) ? editado.speakingActivities : [];
+      let replaceExisting = false;
+
+      if (existing.length > 0) {
+        const modeChoice = await Swal.fire({
+          title: `Se extrajeron ${generatedScenarios.length} escenario(s) del PDF`,
+          text: `Este curso ya tiene ${existing.length} escenario(s) cargado(s). ¿Deseas reemplazarlos o agregar los nuevos al final?`,
+          icon: "question",
+          showDenyButton: true,
+          showCancelButton: true,
+          confirmButtonText: "Reemplazar actuales",
+          denyButtonText: "Agregar al final",
+          cancelButtonText: "Cancelar",
+          confirmButtonColor: "#19191B",
+          denyButtonColor: "#7c3aed",
+          cancelButtonColor: "#64748b"
+        });
+        if (modeChoice.isDismissed) return;
+        replaceExisting = modeChoice.isConfirmed;
+      }
+
+      const nextBase = replaceExisting ? generatedScenarios : [...existing, ...generatedScenarios];
+      const merged = nextBase.map((sc, i) => ({
+        ...sc,
+        num: String(i + 1).padStart(2, "0")
+      }));
+
+      setEditado((prev) => ({
+        ...prev,
+        speakingActivities: merged
+      }));
+
+      const totalQuestions = generatedScenarios.reduce(
+        (acc, sc) => acc + (Array.isArray(sc.questions) ? sc.questions.length : 0),
+        0
+      );
+
+      setActiveScenarioIdx(replaceExisting ? 0 : existing.length);
       setActiveQuestionIdx(0);
       setStep(3);
 
       Swal.fire({
-        title: "¡Ejercicios IA Creados!",
-        text: `Se generaron y añadieron ${generatedScenarios.length} escenarios interactivos desde "${fileName}".`,
+        title: "¡Ejercicios IA extraídos del PDF!",
+        text: `Se ${replaceExisting ? "cargaron" : "añadieron"} ${generatedScenarios.length} escenario(s) con ${totalQuestions} pregunta(s) desde "${fileName}".`,
         icon: "success",
         confirmButtonColor: "#0f172a"
       });
     } catch (err) {
+      clearInterval(progressTimer);
       console.error("Error generating scenarios from PDF:", err);
       Swal.fire({
-        title: "No se pudo conectar con la IA",
-        text: "Verifica el archivo PDF o edita las preguntas manualmente abajo.",
+        title: "No se pudieron extraer las preguntas del PDF",
+        text:
+          err.response?.data?.error ||
+          err.message ||
+          "El servicio de IA está temporalmente saturado o no pudo procesar el PDF. Intenta nuevamente.",
         icon: "warning",
         confirmButtonColor: "#0f172a"
       });
     } finally {
+      clearInterval(progressTimer);
       setGeneratingFromPdf(false);
-    }
-  };
-
-  const handleGenerateAiActivitiesFromBackend = async () => {
-    if (!editado.id) {
-      Swal.fire({
-        title: "Guarda el curso primero",
-        text: "Primero guarda el curso para poder generar actividades con IA.",
-        icon: "info",
-        confirmButtonColor: "#7c3aed"
-      });
-      return;
-    }
-    setGeneratingFromPdf(true);
-    Swal.fire({
-      title: "Generando Actividades con IA...",
-      html: `
-        <div style="display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px 0;">
-          <p style="font-size: 14px; font-weight: 500; color: #6d28d9;">Analizando archivos y contenido del curso...</p>
-          <p style="font-size: 12px; color: #64748b;">Creando escenarios interactivos con preguntas y vocabulario</p>
-        </div>
-      `,
-      allowOutsideClick: false,
-      allowEscapeKey: false,
-      showConfirmButton: false,
-      didOpen: () => {
-        Swal.showLoading();
-      }
-    });
-
-    try {
-      const res = await axios.post(`${API_URL}/products/${editado.id}/generate-ai-activities`, {
-        count: scenarioCountToGenerate || 15
-      });
-
-      if (res.data?.success && Array.isArray(res.data?.scenarios)) {
-        const newScenarios = res.data.scenarios;
-        setEditado((prev) => ({
-          ...prev,
-          speakingActivities: newScenarios
-        }));
-        setActiveScenarioIdx(0);
-        setActiveQuestionIdx(0);
-        Swal.fire({
-          title: "¡Actividades Creadas!",
-          text: `Se generaron y actualizaron ${newScenarios.length} escenarios interactivos basados en el contenido.`,
-          icon: "success",
-          confirmButtonColor: "#7c3aed"
-        });
-      } else {
-        throw new Error(res.data?.message || "Error al generar");
-      }
-    } catch (err) {
-      console.error(err);
-      Swal.fire({
-        title: "Error al generar con IA",
-        text: err.response?.data?.message || err.message || "No se pudo generar.",
-        icon: "error",
-        confirmButtonColor: "#7c3aed"
-      });
-    } finally {
-      setGeneratingFromPdf(false);
+      setPdfGenerationProgress(0);
     }
   };
 
@@ -1468,13 +1460,22 @@ const FormularioEditarModal = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
             <button
               type="button"
               onClick={() => setShowStudentPreview(true)}
               className="h-10 px-4 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6] transition-colors"
+              title="Ver tal como se muestra antes de la compra"
             >
-              <FiEye className="w-4 h-4" /> Vista Previa Alumno
+              <FiEye className="w-4 h-4" /> Vista Previa Venta
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPurchasedPreviewModal(true)}
+              className="h-10 px-4 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6] transition-colors"
+              title="Ver la experiencia completa del alumno que ya adquirió el curso"
+            >
+              <FiBookOpen className="w-4 h-4" /> Vista Previa Ya Adquirido
             </button>
             <button
               type="button"
@@ -2031,87 +2032,129 @@ const FormularioEditarModal = ({
                 className="space-y-5"
               >
                 {/* Barra Superior: Generar desde PDF con IA */}
-                <div className="bg-white rounded-2xl p-5 shadow-xs border border-[#ECECE6] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                  <div className="space-y-1">
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-xl bg-[#F3F2EE] border border-[#ECECE6] text-neutral-700 text-xs font-medium uppercase tracking-wider">
-                      <FiCpu className="w-3.5 h-3.5" /> Generador & Editor de Ejercicios IA
+                <div className="bg-[#F6F5F0] rounded-2xl p-6 border border-[#D8D6CE] shadow-sm space-y-4">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="max-w-2xl">
+                      <h3 className="text-base font-medium text-neutral-800 flex items-center gap-2">
+                        <FiCpu className="w-5 h-5 text-neutral-500" />
+                        <span>Crea los Ejercicios Interactivos mediante un PDF</span>
+                      </h3>
+                      <p className="text-xs text-neutral-500 mt-1">
+                        Sube un PDF con el contenido de la unidad. La IA extraerá vocabulario clave y creará automáticamente escenarios de práctica con 3 preguntas cada uno.
+                      </p>
                     </div>
-                    <h3 className="text-base font-medium text-neutral-800">
-                      Modificar Preguntas o Crear Nuevos Escenarios desde PDF
-                    </h3>
-                    <p className="text-xs text-neutral-500">
-                      Edita cualquier pregunta, pista gramatical (`hint`) o vocabulario abajo, o sube un PDF para que la IA agregue más escenarios.
-                    </p>
-                  </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                    <div className="bg-[#FAF9F6] border border-[#ECECE6] rounded-xl px-3 h-10 flex items-center gap-2">
-                      <span className="text-xs uppercase tracking-wider text-neutral-500 font-medium">
-                        Escenarios:
-                      </span>
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0">
                       <select
                         value={scenarioCountToGenerate}
                         onChange={(e) => setScenarioCountToGenerate(Number(e.target.value))}
-                        className="bg-white text-neutral-900 font-medium text-xs px-2 py-1 rounded border border-[#E2E2DC] outline-none"
+                        className="h-10 px-3 py-1.5 text-xs rounded-xl border border-[#E2E2DC] bg-white text-neutral-900 focus:outline-none focus:ring-1 focus:ring-neutral-400 focus:border-neutral-400 transition-colors"
                       >
-                        <option value={3}>3 escenarios</option>
-                        <option value={5}>5 escenarios</option>
-                        <option value={8}>8 escenarios</option>
-                        <option value={10}>10 escenarios</option>
-                        <option value={15}>15 escenarios</option>
+                        <option value={3}>3 Escenarios (9 preguntas)</option>
+                        <option value={5}>5 Escenarios (15 preguntas)</option>
+                        <option value={10}>10 Escenarios (30 preguntas)</option>
+                        <option value={15}>15 Escenarios (45 preguntas)</option>
                       </select>
+
+                      <input
+                        ref={pdfAiInputRef}
+                        type="file"
+                        accept="application/pdf,.pdf"
+                        onChange={handlePdfUploadForAiExercises}
+                        className="hidden"
+                      />
+
+                      <button
+                        type="button"
+                        onClick={() => pdfAiInputRef.current?.click()}
+                        disabled={generatingFromPdf}
+                        className="h-10 px-4 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-[#19191B] hover:bg-neutral-800 text-white transition-colors disabled:opacity-50"
+                      >
+                        {generatingFromPdf ? (
+                          <>
+                            <FiRefreshCcw className="w-4 h-4 animate-spin" />
+                            <span>Analizando PDF...</span>
+                          </>
+                        ) : (
+                          <>
+                            <FiUploadCloud className="w-4 h-4" />
+                            <span>Subir PDF y Generar Ejercicios IA</span>
+                          </>
+                        )}
+                      </button>
                     </div>
-
-                    <button
-                      type="button"
-                      disabled={generatingFromPdf}
-                      onClick={handleGenerateAiActivitiesFromBackend}
-                      className="h-10 px-4 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-2 bg-gradient-to-r from-purple-600 via-indigo-600 to-violet-700 hover:from-purple-700 hover:to-violet-800 text-white shadow-xs transition-all disabled:opacity-60"
-                      title="Generar 15 actividades automáticamente analizando los archivos del curso con IA"
-                    >
-                      {generatingFromPdf ? (
-                        <>
-                          <FiRefreshCcw className="animate-spin w-4 h-4 text-purple-200" /> Analizando con IA...
-                        </>
-                      ) : (
-                        <>
-                          <FiCpu className="w-4 h-4 text-purple-200" /> Generar con IA desde Archivos
-                        </>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={generatingFromPdf}
-                      onClick={() => pdfAiInputRef.current?.click()}
-                      className="h-10 px-4 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-[#19191B] hover:bg-neutral-800 text-white transition-colors disabled:opacity-60"
-                    >
-                      {generatingFromPdf ? (
-                        <>
-                          <FiRefreshCcw className="animate-spin w-4 h-4" /> Analizando PDF...
-                        </>
-                      ) : (
-                        <>
-                          <FiFileText className="w-4 h-4" /> Subir Nuevo PDF
-                        </>
-                      )}
-                    </button>
-                    <input
-                      ref={pdfAiInputRef}
-                      type="file"
-                      accept="application/pdf,.pdf"
-                      onChange={handlePdfUploadForAiExercises}
-                      className="hidden"
-                    />
                   </div>
+
+                  {generatingFromPdf && (
+                    <div className="pt-3 border-t border-[#ECECE6] space-y-2">
+                      <div className="flex items-center justify-between text-xs font-medium text-neutral-700">
+                        <span>
+                          Generando {scenarioCountToGenerate} escenarios ({scenarioCountToGenerate * 3} preguntas) con IA...
+                        </span>
+                        <span className="tabular-nums font-semibold text-neutral-900">
+                          {Math.round(pdfGenerationProgress)}%
+                        </span>
+                      </div>
+                      <div className="w-full h-2.5 rounded-full bg-[#E2E2DC] overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-[#19191B] transition-all duration-300 ease-out"
+                          style={{ width: `${Math.min(100, Math.max(0, pdfGenerationProgress))}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {(editado.archivosInfoproducto || []).some((f) => {
+                    const m = detectFileMetadata(f.name || f.nombre, f.fileType);
+                    return (f.badge === "PDF" || m.badge === "PDF") && (f._pdfBase64 || f.url);
+                  }) && (
+                    <div className="pt-4 border-t border-[#ECECE6] flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-medium text-neutral-500 uppercase tracking-wider">
+                        O genera desde un PDF cargado en la Sección 2:
+                      </span>
+                      {(editado.archivosInfoproducto || [])
+                        .filter((f) => {
+                          const m = detectFileMetadata(f.name || f.nombre, f.fileType);
+                          return (f.badge === "PDF" || m.badge === "PDF") && (f._pdfBase64 || f.url);
+                        })
+                        .map((pdfFile, pIdx) => {
+                          const pdfName = pdfFile.name || pdfFile.nombre || `Documento_${pIdx + 1}.pdf`;
+                          return (
+                            <button
+                              key={pIdx}
+                              type="button"
+                              disabled={generatingFromPdf}
+                              onClick={() =>
+                                generateScenariosFromPdfPayload({
+                                  pdfBase64: pdfFile._pdfBase64,
+                                  pdfUrl: pdfFile.url,
+                                  fileName: pdfName
+                                })
+                              }
+                              className="h-9 px-3 rounded-xl bg-[#F3F2EE] hover:bg-neutral-200 text-xs font-medium text-neutral-700 inline-flex items-center gap-2 border border-[#ECECE6] transition-colors disabled:opacity-50"
+                            >
+                              <span>📄 {pdfName}</span>
+                              <span className="text-xs bg-[#19191B] text-white px-2 py-0.5 rounded-xl">
+                                Generar IA
+                              </span>
+                            </button>
+                          );
+                        })}
+                    </div>
+                  )}
                 </div>
 
                 {/* Editor Visual de Escenarios y Preguntas */}
                 <div className="bg-[#F6F5F0] rounded-2xl border border-[#D8D6CE] p-6 shadow-sm">
                   <div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b border-[#ECECE6]">
                     <div>
-                      <h4 className="text-base font-medium text-neutral-800">
-                        Escenarios y Preguntas del Curso ({scenarios.length} escenarios)
+                      <h4 className="text-base font-medium text-neutral-800 flex items-center gap-2 flex-wrap">
+                        <span>Escenarios y Preguntas del Curso ({scenarios.length} escenarios)</span>
+                        {lastPdfNameUsed && (
+                          <span className="text-xs font-medium px-2.5 py-0.5 rounded-xl bg-[#EDF9F0] text-[#29974D] border border-[#DCF3E3]">
+                            Generado de: {lastPdfNameUsed}
+                          </span>
+                        )}
                       </h4>
                       <p className="text-xs text-neutral-500">
                         Selecciona un escenario a la izquierda para modificar su título, temas y cada una de sus preguntas.
@@ -2477,6 +2520,16 @@ const FormularioEditarModal = ({
           productData={editado}
         />
 
+        {/* Vista Previa Post-Compra (MisCursos) */}
+        {showPurchasedPreviewModal &&
+          createPortal(
+            <MisCursos
+              previewCourse={editado}
+              onClosePreview={() => setShowPurchasedPreviewModal(false)}
+            />,
+            document.body
+          )}
+
         {/* Modal de Ajuste/Recorte de Portada */}
         <CoverImageCropModal
           isOpen={coverCropState.isOpen}
@@ -2509,6 +2562,7 @@ const InventarioProductos = () => {
 
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [previewProduct, setPreviewProduct] = useState(null);
+  const [purchasedPreviewProduct, setPurchasedPreviewProduct] = useState(null);
   const [editModalState, setEditModalState] = useState({ product: null, initialTab: 1 });
 
   const obtenerProductos = async () => {
@@ -2611,6 +2665,169 @@ const InventarioProductos = () => {
   };
 
   const [generatingAiCourseId, setGeneratingAiCourseId] = useState(null);
+  const [extractingPdfCourseId, setExtractingPdfCourseId] = useState(null);
+  const pdfExtractTargetCourseRef = useRef(null);
+  const cardPdfInputRef = useRef(null);
+
+  const handleTriggerCardPdfExtract = (producto) => {
+    pdfExtractTargetCourseRef.current = producto;
+    cardPdfInputRef.current?.click();
+  };
+
+  const handleCardPdfFileChange = async (e) => {
+    const file = e.target.files?.[0];
+    const producto = pdfExtractTargetCourseRef.current;
+    e.target.value = null;
+    if (!file || !producto) return;
+
+    setExtractingPdfCourseId(producto.id);
+    Swal.fire({
+      title: "Analizando PDF con IA...",
+      html: `
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 10px 0;">
+          <p style="font-size: 14px; font-weight: 600; color: #0f172a;">Extrayendo escenarios y preguntas exactas de "${file.name}"...</p>
+          <p style="font-size: 12px; color: #64748b;">Si el PDF contiene preguntas numeradas o escenarios, se conservarán textualmente</p>
+        </div>
+      `,
+      allowOutsideClick: false,
+      allowEscapeKey: false,
+      showConfirmButton: false,
+      didOpen: () => {
+        Swal.showLoading();
+      }
+    });
+
+    try {
+      const pdfBase64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result.split(",")[1]);
+        reader.onerror = (err) => reject(err);
+        reader.readAsDataURL(file);
+      });
+
+      const res = await axios.post(
+        `${API_URL}/api/pronunciation/generate-from-pdf`,
+        {
+          pdfBase64,
+          fileName: file.name,
+          scenarioCount: 5,
+          audience: producto.audience || "estudiantes"
+        },
+        { timeout: 60000 }
+      );
+
+      const extracted = Array.isArray(res.data?.scenarios) ? res.data.scenarios : [];
+      if (extracted.length === 0) {
+        throw new Error("La IA no devolvió escenarios ni preguntas válidas desde el PDF.");
+      }
+
+      const existingScenarios = normalizeCourseScenarios(producto.speakingActivities);
+      let replaceExisting = true;
+
+      if (existingScenarios.length > 0) {
+        const modeChoice = await Swal.fire({
+          title: `Se extrajeron ${extracted.length} escenario(s) del PDF`,
+          text: `"${producto.nombre}" ya tiene ${existingScenarios.length} escenario(s). ¿Deseas reemplazarlos o agregar los nuevos al final?`,
+          icon: "question",
+          showDenyButton: true,
+          showCancelButton: true,
+          confirmButtonText: "Reemplazar actuales",
+          denyButtonText: "Agregar al final",
+          cancelButtonText: "Cancelar",
+          confirmButtonColor: "#19191B",
+          denyButtonColor: "#7c3aed",
+          cancelButtonColor: "#64748b"
+        });
+        if (modeChoice.isDismissed) return;
+        replaceExisting = modeChoice.isConfirmed;
+      }
+
+      const finalScenarios = (replaceExisting
+        ? extracted
+        : [...existingScenarios, ...extracted]
+      ).map((sc, i) => ({
+        ...sc,
+        num: String(i + 1).padStart(2, "0")
+      }));
+
+      // Adjuntar el PDF al curso si no estaba ya cargado
+      const currentFiles = Array.isArray(producto.archivosInfoproducto)
+        ? producto.archivosInfoproducto
+        : [];
+      let updatedFiles = currentFiles;
+      const alreadyAttached = currentFiles.some(
+        (f) => (f.name || f.nombre) === file.name
+      );
+      if (!alreadyAttached) {
+        try {
+          const uploadedUrl = await uploadFileToCloud(file, "/products/materials");
+          updatedFiles = [
+            ...currentFiles,
+            {
+              name: file.name,
+              nombre: file.name,
+              url: uploadedUrl,
+              fileType: "application/pdf",
+              badge: "PDF",
+              size: (file.size / (1024 * 1024)).toFixed(2) + " MB"
+            }
+          ];
+        } catch (uploadErr) {
+          console.warn("No se pudo subir el PDF al storage, se guardan igualmente las preguntas:", uploadErr);
+        }
+      }
+
+      const updatedCoursePayload = {
+        ...producto,
+        archivosInfoproducto: updatedFiles.map(({ _pdfBase64, ...rest }) => rest),
+        speakingActivities: finalScenarios
+      };
+
+      await axios.put(`${API_URL}/products/${producto.id}`, updatedCoursePayload);
+      setProductos((prev) =>
+        prev.map((p) => (p.id === producto.id ? updatedCoursePayload : p))
+      );
+
+      const totalQuestions = extracted.reduce(
+        (acc, sc) => acc + (Array.isArray(sc.questions) ? sc.questions.length : 0),
+        0
+      );
+
+      const nextAction = await Swal.fire({
+        title: "¡Preguntas Extraídas y Guardadas!",
+        text: `Se ${replaceExisting ? "guardaron" : "agregaron"} ${extracted.length} escenario(s) con ${totalQuestions} pregunta(s) desde "${file.name}".`,
+        icon: "success",
+        showDenyButton: true,
+        showCancelButton: true,
+        confirmButtonText: "✏️ Ver/Editar Preguntas",
+        denyButtonText: "👁️ Vista Previa Alumno",
+        cancelButtonText: "Cerrar",
+        confirmButtonColor: "#19191B",
+        denyButtonColor: "#7c3aed",
+        cancelButtonColor: "#64748b"
+      });
+
+      if (nextAction.isConfirmed) {
+        setEditModalState({ product: updatedCoursePayload, initialTab: 3 });
+      } else if (nextAction.isDenied) {
+        setPurchasedPreviewProduct(updatedCoursePayload);
+      }
+    } catch (err) {
+      console.error("Error extrayendo preguntas del PDF:", err);
+      Swal.fire({
+        title: "No se pudieron extraer las preguntas del PDF",
+        text:
+          err.response?.data?.error ||
+          err.message ||
+          "Verifica que el PDF sea válido e intenta nuevamente.",
+        icon: "error",
+        confirmButtonColor: "#0f172a"
+      });
+    } finally {
+      setExtractingPdfCourseId(null);
+      pdfExtractTargetCourseRef.current = null;
+    }
+  };
 
   const handleGenerarActividadesIA = async (producto) => {
     const fileCount = Array.isArray(producto.archivosInfoproducto) ? producto.archivosInfoproducto.length : 0;
@@ -2951,131 +3168,166 @@ const InventarioProductos = () => {
             return (
               <div
                 key={producto.id}
-                className="bg-white rounded-2xl border border-[#ECECE6] p-5 shadow-xs hover:bg-[#F8F8F5] transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                className="bg-white rounded-2xl border border-[#ECECE6] p-5 shadow-xs hover:bg-[#F8F8F5] transition-colors flex flex-col gap-3.5"
               >
-                {/* Info Principal */}
-                <div className="flex items-center gap-4 min-w-0 flex-1">
-                  <div className="w-16 h-16 rounded-xl bg-[#F3F2EE] border border-[#ECECE6] overflow-hidden shrink-0 flex items-center justify-center">
-                    {producto.imagenes?.length > 0 ? (
-                      <img
-                        src={optimizeImage(producto.imagenes[0], 240)}
-                        alt={producto.nombre}
-                        loading="lazy"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <FiPackage className="text-neutral-400 w-5 h-5" />
-                    )}
+                {/* Fila Superior: Portada + Información Principal + Acciones Rápidas */}
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex items-start sm:items-center gap-4 min-w-0 flex-1">
+                    <div className="w-16 h-16 rounded-xl bg-[#F3F2EE] border border-[#ECECE6] overflow-hidden shrink-0 flex items-center justify-center">
+                      {producto.imagenes?.length > 0 ? (
+                        <img
+                          src={optimizeImage(producto.imagenes[0], 240)}
+                          alt={producto.nombre}
+                          loading="lazy"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <FiPackage className="text-neutral-400 w-5 h-5" />
+                      )}
+                    </div>
+
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-xl text-xs font-medium border whitespace-nowrap ${matInfo.pillClass}`}
+                        >
+                          {matInfo.emoji} {matInfo.title}
+                        </span>
+                        {producto.categoria && (
+                          <span className="text-xs font-medium text-neutral-700 bg-[#F3F2EE] border border-[#ECECE6] px-2.5 py-0.5 rounded-xl whitespace-nowrap">
+                            {producto.categoria}
+                          </span>
+                        )}
+                        {producto.subcategoria && (
+                          <span className="text-xs font-medium text-[#29974D] bg-[#EDF9F0] border border-[#DCF3E3] px-2.5 py-0.5 rounded-xl whitespace-nowrap">
+                            Nivel: {producto.subcategoria}
+                          </span>
+                        )}
+                      </div>
+
+                      <h3 className="text-base font-semibold text-neutral-900 truncate">
+                        {producto.nombre}
+                      </h3>
+
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-neutral-700">
+                        <span className="text-neutral-900 font-semibold whitespace-nowrap">
+                          ${Number(precioPublico).toLocaleString("es-AR")}
+                        </span>
+                        <span className="text-neutral-300 hidden sm:inline">•</span>
+                        <span className="inline-flex items-center gap-1.5 text-neutral-600 whitespace-nowrap">
+                          <FiFileText className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                          {filesCount} archivo(s) (PPT / PDF / Word)
+                        </span>
+                        <span className="text-neutral-300 hidden sm:inline">•</span>
+                        <span className="inline-flex items-center gap-1.5 text-neutral-700 font-medium whitespace-nowrap">
+                          <FiMic className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+                          {scenariosList.length > 0
+                            ? `${scenariosList.length} escenarios · ${questionsCount} preguntas IA`
+                            : "15 escenarios base"}
+                        </span>
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-xl text-xs font-medium border ${matInfo.pillClass}`}
-                      >
-                        {matInfo.emoji} {matInfo.title}
-                      </span>
-                      {producto.categoria && (
-                        <span className="text-xs font-medium text-neutral-700 bg-[#F3F2EE] border border-[#ECECE6] px-2.5 py-0.5 rounded-xl">
-                          {producto.categoria}
-                        </span>
-                      )}
-                      {producto.subcategoria && (
-                        <span className="text-xs font-medium text-[#29974D] bg-[#EDF9F0] border border-[#DCF3E3] px-2.5 py-0.5 rounded-xl">
-                          Nivel: {producto.subcategoria}
-                        </span>
-                      )}
-                    </div>
-
-                    <h3 className="text-base font-medium text-neutral-800 truncate">
-                      {producto.nombre}
-                    </h3>
-
-                    <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-700">
-                      <span className="text-neutral-900 font-semibold">
-                        ${Number(precioPublico).toLocaleString("es-AR")}
-                      </span>
-                      <span className="text-neutral-300">•</span>
-                      <span className="inline-flex items-center gap-1.5 text-neutral-600">
-                        <FiFileText className="w-4 h-4 text-neutral-400" />
-                        {filesCount} archivo(s) (PPT / PDF / Word)
-                      </span>
-                      <span className="text-neutral-300">•</span>
-                      <span className="inline-flex items-center gap-1.5 text-neutral-700 font-medium">
-                        <FiMic className="w-4 h-4 text-neutral-500" />
-                        {scenariosList.length > 0
-                          ? `${scenariosList.length} escenarios · ${questionsCount} preguntas IA`
-                          : "15 escenarios base"}
-                      </span>
-                    </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedProduct(producto)}
+                      className="h-8 w-8 rounded-xl inline-flex items-center justify-center text-neutral-500 hover:text-neutral-900 hover:bg-[#F3F2EE] transition-colors"
+                      title="Ficha técnica"
+                    >
+                      <FiInfo className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleEliminarProducto(producto.id, producto.nombre)}
+                      className="h-8 w-8 rounded-xl inline-flex items-center justify-center text-neutral-500 hover:text-red-700 hover:bg-red-50 transition-colors"
+                      title="Eliminar curso"
+                    >
+                      <FiTrash2 className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
 
-                {/* Acciones Directas para Editar Cualquier Sección o Preguntas */}
-                <div className="flex flex-wrap items-center gap-2 shrink-0 border-t lg:border-t-0 pt-3 lg:pt-0 border-[#ECECE6]">
-                  <button
-                    type="button"
-                    disabled={generatingAiCourseId === producto.id}
-                    onClick={() => handleGenerarActividadesIA(producto)}
-                    className="h-10 px-4 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-2 bg-gradient-to-r from-purple-600 via-indigo-600 to-violet-700 hover:from-purple-700 hover:to-violet-800 text-white shadow-xs hover:shadow transition-all disabled:opacity-60"
-                    title="Crear automáticamente las 15 actividades de speaking analizando los archivos del curso con IA"
-                  >
-                    {generatingAiCourseId === producto.id ? (
-                      <>
-                        <FiRefreshCcw className="w-4 h-4 animate-spin text-purple-200" />
-                        <span>Generando...</span>
-                      </>
-                    ) : (
-                      <>
-                        <FiCpu className="w-4 h-4 text-purple-200" />
-                        <span>Crear Actividades con IA</span>
-                      </>
-                    )}
-                  </button>
+                {/* Fila Inferior: Vistas Previas y Acciones de Edición / IA */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#ECECE6]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewProduct(producto)}
+                      className="h-9 px-3.5 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6] transition-colors whitespace-nowrap"
+                      title="Vista previa tal como se muestra antes de la compra"
+                    >
+                      <FiEye className="w-3.5 h-3.5" /> Vista Previa Venta
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPurchasedPreviewProduct(producto)}
+                      className="h-9 px-3.5 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6] transition-colors whitespace-nowrap"
+                      title="Vista previa del curso tal como lo ve el alumno una vez comprado"
+                    >
+                      <FiBookOpen className="w-3.5 h-3.5" /> Vista Previa Ya Adquirido
+                    </button>
+                  </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setPreviewProduct(producto)}
-                    className="h-10 px-4 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6] transition-colors"
-                    title="Probar como estudiante"
-                  >
-                    <FiEye className="w-4 h-4" /> Vista Previa
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={extractingPdfCourseId === producto.id || generatingAiCourseId === producto.id}
+                      onClick={() => handleTriggerCardPdfExtract(producto)}
+                      className="h-9 px-3.5 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6] transition-colors disabled:opacity-60 whitespace-nowrap"
+                      title="Subir un PDF para extraer exactamente sus escenarios y preguntas (o generarlos con IA)"
+                    >
+                      {extractingPdfCourseId === producto.id ? (
+                        <>
+                          <FiRefreshCcw className="w-3.5 h-3.5 animate-spin" />
+                          <span>Extrayendo PDF...</span>
+                        </>
+                      ) : (
+                        <>
+                          <FiUploadCloud className="w-3.5 h-3.5" />
+                          <span>Extraer Preguntas de PDF</span>
+                        </>
+                      )}
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setEditModalState({ product: producto, initialTab: 3 })}
-                    className="h-10 px-4 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6] transition-colors"
-                    title="Ir directo a modificar preguntas y escenarios IA"
-                  >
-                    <FiMic className="w-4 h-4" /> Editar Preguntas IA
-                  </button>
+                    <button
+                      type="button"
+                      disabled={generatingAiCourseId === producto.id || extractingPdfCourseId === producto.id}
+                      onClick={() => handleGenerarActividadesIA(producto)}
+                      className="h-9 px-3.5 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-2 bg-gradient-to-r from-purple-600 via-indigo-600 to-violet-700 hover:from-purple-700 hover:to-violet-800 text-white shadow-xs hover:shadow transition-all disabled:opacity-60 whitespace-nowrap"
+                      title="Crear automáticamente las 15 actividades de speaking analizando los archivos del curso con IA"
+                    >
+                      {generatingAiCourseId === producto.id ? (
+                        <>
+                          <FiRefreshCcw className="w-3.5 h-3.5 animate-spin text-purple-200" />
+                          <span>Generando...</span>
+                        </>
+                      ) : (
+                        <>
+                          <FiCpu className="w-3.5 h-3.5 text-purple-200" />
+                          <span>Crear Actividades con IA</span>
+                        </>
+                      )}
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setEditModalState({ product: producto, initialTab: 1 })}
-                    className="h-10 px-4 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-[#19191B] hover:bg-neutral-800 text-white transition-colors"
-                  >
-                    <FiEdit2 className="w-4 h-4" /> Editar Curso
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditModalState({ product: producto, initialTab: 3 })}
+                      className="h-9 px-3.5 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6] transition-colors whitespace-nowrap"
+                      title="Ir directo a modificar preguntas y escenarios IA"
+                    >
+                      <FiMic className="w-3.5 h-3.5" /> Editar Preguntas IA
+                    </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setSelectedProduct(producto)}
-                    className="h-8 w-8 rounded-xl inline-flex items-center justify-center text-neutral-500 hover:text-neutral-900 hover:bg-[#F3F2EE] transition-colors"
-                    title="Ficha técnica"
-                  >
-                    <FiInfo className="w-4 h-4" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleEliminarProducto(producto.id, producto.nombre)}
-                    className="h-8 w-8 rounded-xl inline-flex items-center justify-center text-neutral-500 hover:text-red-700 hover:bg-red-50 transition-colors"
-                    title="Eliminar curso"
-                  >
-                    <FiTrash2 className="w-4 h-4" />
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditModalState({ product: producto, initialTab: 1 })}
+                      className="h-9 px-3.5 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-[#19191B] hover:bg-neutral-800 text-white transition-colors whitespace-nowrap"
+                    >
+                      <FiEdit2 className="w-3.5 h-3.5" /> Editar Curso
+                    </button>
+                  </div>
                 </div>
               </div>
             );
@@ -3144,6 +3396,23 @@ const InventarioProductos = () => {
         isOpen={Boolean(previewProduct)}
         onClose={() => setPreviewProduct(null)}
         productData={previewProduct}
+      />
+
+      {purchasedPreviewProduct &&
+        createPortal(
+          <MisCursos
+            previewCourse={purchasedPreviewProduct}
+            onClosePreview={() => setPurchasedPreviewProduct(null)}
+          />,
+          document.body
+        )}
+
+      <input
+        ref={cardPdfInputRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        onChange={handleCardPdfFileChange}
+        className="hidden"
       />
     </div>
   );

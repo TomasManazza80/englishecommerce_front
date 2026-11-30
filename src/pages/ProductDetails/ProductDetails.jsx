@@ -5,7 +5,6 @@ import { useDispatch } from "react-redux";
 import { Add } from "../../store/redux/cart/CartAction";
 import Swal from "sweetalert2";
 import { useLenis } from "lenis/react";
-import { getProductTestimonials } from "./productTestimonials";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -18,7 +17,6 @@ export default function ProductDetails() {
   const [product, setProduct] = useState(null);
   const [loading, setLoading] = useState(true);
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
-  const [activeModule, setActiveModule] = useState(0);
   const [activeFaq, setActiveFaq] = useState(null);
 
   useEffect(() => {
@@ -231,69 +229,6 @@ export default function ProductDetails() {
       setIsPlayingAudio(!isPlayingAudio);
     }
   };
-
-  // Build real syllabus dynamically from stored database materials and speaking activities
-  const getDynamicSyllabus = () => {
-    const list = [];
-
-    // 1. Stored Speaking Activities
-    if (Array.isArray(product?.speakingActivities) && product.speakingActivities.length > 0) {
-      product.speakingActivities.forEach((act, idx) => {
-        list.push({
-          num: String(list.length + 1).padStart(2, "0"),
-          title: act.title || `Práctica Conversacional ${idx + 1}`,
-          duration: `Nivel ${act.level || "General"} • Laboratorio Oral con IA`,
-          content: act.prompt || "Simulación oral interactiva con análisis fonético y retroalimentación inmediata.",
-          tags: ["Speaking IA", act.level ? `Nivel ${act.level}` : "Conversación", "Análisis Fonético"]
-        });
-      });
-    }
-
-    // 2. Stored Archivos / Materials
-    if (Array.isArray(product?.archivosInfoproducto) && product.archivosInfoproducto.length > 0) {
-      product.archivosInfoproducto.forEach((file, idx) => {
-        const isVideo = file.fileType?.includes("video") || file.name?.endsWith(".mp4");
-        const isAudio = file.fileType?.includes("audio") || file.name?.endsWith(".mp3");
-        list.push({
-          num: String(list.length + 1).padStart(2, "0"),
-          title: file.name || `Material de Estudio ${idx + 1}`,
-          duration: isVideo ? "Lección en Video HD" : isAudio ? "Práctica de Listening Nativo" : "Guía PDF Digital de Estudio",
-          content: `Material oficial del curso '${product?.nombre}'. Incluye vocabulario práctico, expresiones esenciales y ejercicios guiados.`,
-          tags: [isVideo ? "Video HD" : isAudio ? "Audio Listening" : "Documento PDF", "Material Oficial", "Protegido DRM"]
-        });
-      });
-    }
-
-    // 3. Stored description points if list is short
-    const descLines = (product?.descripcion || "")
-      .split("\n")
-      .map((l) => l.replace(/^[-•✅\s]+/, "").trim())
-      .filter((l) => l.length > 10);
-
-    if (list.length === 0 && descLines.length > 0) {
-      descLines.forEach((line, idx) => {
-        list.push({
-          num: String(idx + 1).padStart(2, "0"),
-          title: line,
-          duration: `Módulo ${idx + 1} • Inmersión Práctica`,
-          content: `Dominio intensivo de "${line.toLowerCase()}". Explicaciones paso a paso con vocabulario aplicado y evaluación en tiempo real.`,
-          tags: ["Vocabulario Esencial", "Inmersión", "Casos Reales"]
-        });
-      });
-    }
-
-    return list.length > 0 ? list : [
-      {
-        num: "01",
-        title: "Fundamentos y Vocabulario Práctico",
-        duration: "Módulo Principal • Clases y Simulaciones",
-        content: product?.descripcion || "Desarrollo de fluidez y expresión oral en situaciones de la vida real.",
-        tags: ["Speaking", "Fluidez", "Pronunciación"]
-      }
-    ];
-  };
-
-  const syllabusModules = getDynamicSyllabus();
 
   const parseDescriptionBullets = () => {
     if (!product?.descripcion) {
@@ -603,114 +538,6 @@ export default function ProductDetails() {
                 <span className="text-primary font-bold">Ajuste Continuo</span>
               </div>
             </div>
-          </div>
-
-        </div>
-      </section>
-
-      {/* SYLLABUS / PLAN DE ESTUDIO (Expandable Accordion) */}
-      <section className="max-w-7xl mx-auto w-full px-6 lg:px-12 py-16">
-        <div className="flex flex-col gap-6 max-w-4xl">
-          <div className="flex flex-col gap-2">
-            <span className="text-xs uppercase text-secondary tracking-widest font-bold">
-              Curriculum Completo
-            </span>
-            <h2 className="text-2xl sm:text-3xl font-bold text-on-surface">
-              Plan de Estudio Paso a Paso
-            </h2>
-            <p className="text-sm sm:text-base text-on-surface-variant">
-              Estructurado pedagógicamente para llevarte de la indecisión al dominio fluido en situaciones de alta presión corporativa y académica.
-            </p>
-          </div>
-
-          {/* Accordion Container */}
-          <div className="flex flex-col gap-3 mt-4">
-            {syllabusModules.map((mod, idx) => {
-              const isOpen = activeModule === idx;
-              return (
-                <div key={idx} className="bg-surface-container-low rounded-2xl overflow-hidden border border-white/5 transition-all">
-                  <button
-                    type="button"
-                    onClick={() => setActiveModule(isOpen ? -1 : idx)}
-                    className="w-full p-5 text-left flex items-center justify-between gap-4 font-semibold text-on-surface hover:bg-surface-container-high/40 transition-colors"
-                  >
-                    <div className="flex items-center gap-4">
-                      <span className="text-2xl font-extrabold text-secondary">{mod.num}</span>
-                      <div>
-                        <span className="block text-on-surface font-bold text-base sm:text-lg">{mod.title}</span>
-                        <span className="text-xs text-on-surface-variant font-normal">{mod.duration}</span>
-                      </div>
-                    </div>
-                    <span className={`material-symbols-outlined transition-transform duration-300 text-on-surface-variant ${isOpen ? "rotate-180 text-primary" : ""}`}>
-                      expand_more
-                    </span>
-                  </button>
-
-                  {isOpen && (
-                    <div className="px-6 pb-5 pt-1 text-on-surface-variant text-sm flex flex-col gap-3 border-t border-white/5">
-                      <p className="leading-relaxed">{mod.content}</p>
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        {mod.tags.map((t, tIdx) => (
-                          <span key={tIdx} className="bg-surface-container px-3 py-1 rounded-full text-xs text-on-surface font-medium border border-white/5">
-                            {t}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </section>
-
-      {/* STUDENT REVIEWS & TESTIMONIALS */}
-      <section className="w-full bg-surface-container-lowest py-16 my-8 border-y border-white/5">
-        <div className="max-w-7xl mx-auto px-6 lg:px-12 flex flex-col gap-8">
-          
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-            <div>
-              <span className="text-xs uppercase text-secondary tracking-widest font-bold">
-                Resultados Verificados
-              </span>
-              <h2 className="text-2xl sm:text-3xl font-bold text-on-surface">
-                Historias de Éxito de Alumnos
-              </h2>
-            </div>
-            <div className="flex items-center gap-2 text-on-surface-variant text-xs">
-              <span className="material-symbols-outlined text-primary text-[20px]">verified</span>
-              <span>Reseñas certificadas de egresados 2024–2025</span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {getProductTestimonials(product).map((t, idx) => {
-              const tone = ["bg-primary/20 text-primary", "bg-secondary/20 text-secondary", "bg-tertiary/20 text-tertiary"][idx % 3];
-              return (
-                <div key={idx} className="bg-surface-container-low p-6 rounded-2xl flex flex-col justify-between gap-4 border border-white/5">
-                  <div className="flex flex-col gap-3">
-                    <div className="flex items-center gap-1 text-tertiary">
-                      {[...Array(5)].map((_, i) => (
-                        <span key={i} className="material-symbols-outlined text-[16px]" style={{ fontVariationSettings: "'FILL' 1" }}>
-                          star
-                        </span>
-                      ))}
-                    </div>
-                    <p className="text-sm text-on-surface italic leading-relaxed">"{t.quote}"</p>
-                  </div>
-                  <div className="flex items-center gap-3 pt-3 border-t border-white/5">
-                    <div className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm ${tone}`}>
-                      {t.initials}
-                    </div>
-                    <div className="flex flex-col">
-                      <span className="text-sm font-bold text-on-surface">{t.name}</span>
-                      <span className="text-xs text-on-surface-variant">{t.role}</span>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
           </div>
 
         </div>
