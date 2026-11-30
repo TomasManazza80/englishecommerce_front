@@ -896,9 +896,9 @@ const ModuloVentas = () => {
         doc.setFontSize(9);
         doc.text("GENERAL LOPEZ 3484", centerX, y, { align: "center" });
         y += 4;
-        doc.text("Teléfono : 342 5815234", centerX, y, { align: "center" });
+        doc.text("Teléfono : 3425466816", centerX, y, { align: "center" });
         y += 4;
-        doc.text("WhatsApp : 342 5454565", centerX, y, { align: "center" });
+        doc.text("WhatsApp : 3425466816", centerX, y, { align: "center" });
         y += 5;
 
         // Separador

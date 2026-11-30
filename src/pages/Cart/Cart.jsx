@@ -525,18 +525,10 @@ function Cart() {
               </AnimatePresence>
 
               {/* Badges de Confianza al Pie de los Cursos */}
-              <div className="pt-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="flex items-center gap-2.5 p-3 rounded-xl bg-white/[0.02] border border-white/5 text-xs text-on-surface-variant">
-                  <FontAwesomeIcon icon={faShieldAlt} className="text-primary text-base" />
-                  <span>Garantía de reembolso de 7 días</span>
-                </div>
+              <div className="pt-4 grid grid-cols-1 gap-3">
                 <div className="flex items-center gap-2.5 p-3 rounded-xl bg-white/[0.02] border border-white/5 text-xs text-on-surface-variant">
                   <FontAwesomeIcon icon={faLock} className="text-emerald-400 text-base" />
                   <span>Transacción 100% Encriptada</span>
-                </div>
-                <div className="flex items-center gap-2.5 p-3 rounded-xl bg-white/[0.02] border border-white/5 text-xs text-on-surface-variant">
-                  <FontAwesomeIcon icon={faGraduationCap} className="text-secondary text-base" />
-                  <span>Certificado oficial incluido</span>
                 </div>
               </div>
             </div>

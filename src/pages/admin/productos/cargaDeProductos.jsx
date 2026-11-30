@@ -482,9 +482,6 @@ const CourseInteractivePreviewModal = ({ producto, onClose }) => {
 
                 <h1 className="text-2xl sm:text-4xl lg:text-5xl font-extrabold text-on-surface tracking-tight leading-[1.15]">
                   {producto?.nombre || "Curso sin título"}
-                  <span className="block mt-1 text-transparent bg-clip-text bg-gradient-to-r from-on-surface via-primary to-secondary">
-                    con Inteligencia Artificial
-                  </span>
                 </h1>
 
                 <p className="text-base sm:text-lg text-on-surface-variant max-w-2xl leading-relaxed">
@@ -492,7 +489,7 @@ const CourseInteractivePreviewModal = ({ producto, onClose }) => {
                     "Aprende a comunicarte con total seguridad en reuniones ejecutivas, entrevistas internacionales y presentaciones de alto impacto con feedback fonético en milisegundos."}
                 </p>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-surface-container-low p-4 rounded-2xl border border-white/5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-surface-container-low p-4 rounded-2xl border border-white/5">
                   <div className="flex flex-col">
                     <div className="flex items-center gap-1 text-tertiary">
                       <span className="material-symbols-outlined text-[18px]" style={{ fontVariationSettings: "'FILL' 1" }}>
@@ -511,10 +508,6 @@ const CourseInteractivePreviewModal = ({ producto, onClose }) => {
                   <div className="flex flex-col">
                     <span className="text-xl font-bold text-on-surface">12 Sem.</span>
                     <span className="text-xs text-on-surface-variant">Acceso vitalicio</span>
-                  </div>
-                  <div className="flex flex-col">
-                    <span className="text-xl font-bold text-on-surface">CEFR</span>
-                    <span className="text-xs text-on-surface-variant">Certificado Oficial</span>
                   </div>
                 </div>
 

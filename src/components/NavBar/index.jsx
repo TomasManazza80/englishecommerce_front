@@ -107,7 +107,8 @@ function NavBar() {
   const isContact = location.pathname.startsWith("/contact");
   const isCart = location.pathname.startsWith("/cart");
   const isCheckout = location.pathname.startsWith("/checkout");
-  const isDarkPage = isMisCursos || isProductDetails || isProducts || isAbout || isContact || isCart || isCheckout;
+  const isDiagnostic = location.pathname.startsWith("/test-de-nivel");
+  const isDarkPage = isMisCursos || isProductDetails || isProducts || isAbout || isContact || isCart || isCheckout || isDiagnostic;
   const isDarkNav = false;
   const navText = TEXT_LEGIBLE_LIGHT;
   const navPillHover = GLASS_PILL_HOVER_LIGHT;

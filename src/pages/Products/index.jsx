@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback, useContext } from "react";
 import axios from "axios";
 import { motion, AnimatePresence } from "framer-motion";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -6,6 +6,7 @@ import { useDispatch } from "react-redux";
 import { Add } from "../../store/redux/cart/CartAction";
 import Swal from "sweetalert2";
 import EditableText from "../../components/EditableText/EditableText.jsx";
+import CmsContext, { buildStableTextKey } from "../../store/CmsContext";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -229,10 +230,93 @@ const optimizeImage = (url) => {
   return url;
 };
 
+const normalizeText = (str) =>
+  String(str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+
+const decodeHtmlText = (html) => {
+  if (!html || typeof html !== "string") return "";
+  return html
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+};
+
+const STOPWORDS = new Set([
+  "de", "del", "para", "por", "y", "e", "o", "en", "con", "el", "la", "los", "las", "un", "una", "a",
+  "to", "for", "and", "of", "in", "the"
+]);
+
+const matchesSearchQuery = (course, rawQuery) => {
+  const q = normalizeText(rawQuery);
+  if (!q) return true;
+
+  const haystack = normalizeText(
+    [
+      course.nombre,
+      course.descripcion,
+      course.categoria,
+      course.subcategoria,
+      course.levelLabel,
+      course.audienceLabel,
+      ...(Array.isArray(course.tags) ? course.tags : [])
+    ].join(" ")
+  );
+
+  if (haystack.includes(q)) return true;
+
+  const tokens = q.split(/\s+/).filter((t) => t.length > 1 && !STOPWORDS.has(t));
+  if (tokens.length === 0) return false;
+  if (tokens.length === 1) return haystack.includes(tokens[0]);
+
+  return tokens.every((t) => haystack.includes(t));
+};
+
+const matchesSpecialization = (course, rawSpec) => {
+  const normSpec = normalizeText(rawSpec);
+  if (!normSpec) return true;
+
+  const cat = normalizeText(course.categoria);
+  const sub = normalizeText(course.subcategoria);
+  const name = normalizeText(course.nombre);
+  const tags = (course.tags || []).map(normalizeText);
+
+  const directMatch =
+    cat.includes(normSpec) ||
+    sub.includes(normSpec) ||
+    name.includes(normSpec) ||
+    tags.some((t) => t.includes(normSpec));
+
+  if (directMatch) return true;
+
+  const subTerms = normSpec
+    .split(/[,&/]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 3);
+
+  return subTerms.some(
+    (term) =>
+      cat.includes(term) ||
+      sub.includes(term) ||
+      name.includes(term) ||
+      tags.some((t) => t.includes(term))
+  );
+};
+
 export default function Products() {
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { texts: cmsTexts = {} } = useContext(CmsContext) || {};
 
   // Data states
   const [apiProducts, setApiProducts] = useState([]);
@@ -403,14 +487,7 @@ export default function Products() {
 
     // Search filter
     if (debouncedSearch.trim()) {
-      const q = debouncedSearch.toLowerCase().trim();
-      result = result.filter(
-        (c) =>
-          c.nombre?.toLowerCase().includes(q) ||
-          c.descripcion?.toLowerCase().includes(q) ||
-          c.categoria?.toLowerCase().includes(q) ||
-          c.tags?.some((t) => t.toLowerCase().includes(q))
-      );
+      result = result.filter((c) => matchesSearchQuery(c, debouncedSearch));
     }
 
     // Audience filter
@@ -436,16 +513,9 @@ export default function Products() {
 
     // Specializations filter
     if (selectedSpecs.length > 0) {
-      result = result.filter((c) => {
-        const cat = (c.categoria || "").toLowerCase();
-        const sub = (c.subcategoria || "").toLowerCase();
-        return selectedSpecs.some(
-          (spec) =>
-            cat.includes(spec.toLowerCase()) ||
-            sub.includes(spec.toLowerCase()) ||
-            c.tags?.some((t) => t.toLowerCase().includes(spec.toLowerCase()))
-        );
-      });
+      result = result.filter((c) =>
+        selectedSpecs.some((spec) => matchesSpecialization(c, spec))
+      );
     }
 
     // AI switches
@@ -694,16 +764,31 @@ export default function Products() {
         {/* Píldoras de búsqueda rápida */}
         <div className="flex flex-wrap items-center justify-center gap-2 pt-1 max-w-3xl">
           <span className="text-xs text-on-surface-variant mr-1 font-medium">Sugerencias:</span>
-          {SUGGESTIONS.map((sug) => (
-            <button
-              key={sug}
-              type="button"
-              onClick={() => setSearch(sug)}
-              className="text-xs px-3.5 py-1 rounded-full bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-primary border border-white/5 transition-all"
-            >
-              {sug}
-            </button>
-          ))}
+          {SUGGESTIONS.map((sug) => {
+            const btnKey = buildStableTextKey(window.location.pathname, "BUTTON", sug);
+            const liveSug = decodeHtmlText(cmsTexts[btnKey]) || sug;
+            const isActiveSug = normalizeText(search) === normalizeText(liveSug);
+            return (
+              <button
+                key={sug}
+                type="button"
+                onClick={(e) => {
+                  const domText = (e.currentTarget.textContent || "").trim();
+                  const queryText = domText || liveSug;
+                  setSearch(queryText);
+                  setDebouncedSearch(queryText);
+                  setCurrentPage(1);
+                }}
+                className={`text-xs px-3.5 py-1 rounded-full border transition-all ${
+                  isActiveSug
+                    ? "bg-primary-container text-on-primary-container border-primary/40 shadow-[0_0_12px_rgba(124,58,237,0.35)]"
+                    : "bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-primary border-white/5"
+                }`}
+              >
+                {sug}
+              </button>
+            );
+          })}
         </div>
       </section>
 
@@ -974,7 +1059,7 @@ export default function Products() {
               {/* Test Rápido link brillante */}
               <button
                 type="button"
-                onClick={() => navigate("/pronunciation")}
+                onClick={() => navigate("/test-de-nivel")}
                 className="mt-1 flex items-center justify-between p-3 rounded-xl bg-gradient-to-r from-secondary-container/40 to-primary-container/30 hover:to-primary-container/60 transition-all text-on-surface shadow-sm border border-white/5"
               >
                 <div className="flex items-center gap-2">
@@ -985,120 +1070,6 @@ export default function Products() {
                   arrow_forward
                 </span>
               </button>
-            </div>
-
-            <div className="h-[1px] w-full bg-surface-container-highest"></div>
-
-            {/* FILTRO 3: Temáticas & Especializaciones */}
-            <div className="flex flex-col gap-3">
-              <span className="text-[11px] font-bold tracking-wider text-outline uppercase">
-                3. Especializaciones
-              </span>
-              <div className="flex flex-col gap-2">
-                {dynamicSpecs.map((spec) => {
-                  const isChecked = selectedSpecs.includes(spec);
-                  const count = allCourses.filter(
-                    (c) =>
-                      c.categoria?.toLowerCase().includes(spec.toLowerCase()) ||
-                      c.subcategoria?.toLowerCase().includes(spec.toLowerCase()) ||
-                      c.tags?.some((t) => t.toLowerCase().includes(spec.toLowerCase()))
-                  ).length;
-
-                  return (
-                    <label
-                      key={spec}
-                      className="flex items-center justify-between text-[10.5px] sm:text-xs text-on-surface-variant hover:text-on-surface cursor-pointer select-none py-0.5 sm:py-1"
-                    >
-                      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => {
-                            setSelectedSpecs((prev) =>
-                              prev.includes(spec) ? prev.filter((s) => s !== spec) : [...prev, spec]
-                            );
-                            setCurrentPage(1);
-                          }}
-                          className="accent-primary-container rounded w-3.5 h-3.5 sm:w-4 sm:h-4 bg-surface-container cursor-pointer shrink-0"
-                        />
-                        <span className="truncate">{spec}</span>
-                      </div>
-                      <span className="text-[9.5px] sm:text-[11px] text-outline ml-1 shrink-0">({count})</span>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="h-[1px] w-full bg-surface-container-highest"></div>
-
-            {/* FILTRO 4: Modalidad y Características IA */}
-            <div className="flex flex-col gap-3.5">
-              <span className="text-[11px] font-bold tracking-wider text-outline uppercase">
-                4. Módulos &amp; Tecnología IA
-              </span>
-
-              {/* Switch 1: Tutor IA 24/7 */}
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="material-symbols-outlined text-primary text-[18px]">graphic_eq</span>
-                  <span className="text-xs text-on-surface font-medium">Tutor IA 24/7</span>
-                </div>
-                <label className="relative inline-flex items-center cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={filterAiTutor}
-                    onChange={(e) => {
-                      setFilterAiTutor(e.target.checked);
-                      setCurrentPage(1);
-                    }}
-                    className="sr-only peer"
-                  />
-                  <div className="w-11 h-6 bg-surface-container-highest rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-on-primary-container after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary-container shadow-inner"></div>
-                </label>
-              </div>
-
-              {/* Switch 2: Certificado CEFR */}
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="material-symbols-outlined text-tertiary text-[18px]">verified</span>
-                  <span className="text-xs text-on-surface font-medium">Certificado CEFR</span>
-                </div>
-                <label className="relative inline-flex items-center cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={filterCefrCert}
-                    onChange={(e) => {
-                      setFilterCefrCert(e.target.checked);
-                      setCurrentPage(1);
-                    }}
-                    className="sr-only peer"
-                  />
-                  <div className="w-11 h-6 bg-surface-container-highest rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-on-primary-container after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary-container shadow-inner"></div>
-                </label>
-              </div>
-
-              {/* Switch 3: Simulaciones de Voz */}
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="material-symbols-outlined text-secondary text-[18px]">
-                    record_voice_over
-                  </span>
-                  <span className="text-xs text-on-surface font-medium">Simulaciones de Voz</span>
-                </div>
-                <label className="relative inline-flex items-center cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={filterVoiceSim}
-                    onChange={(e) => {
-                      setFilterVoiceSim(e.target.checked);
-                      setCurrentPage(1);
-                    }}
-                    className="sr-only peer"
-                  />
-                  <div className="w-11 h-6 bg-surface-container-highest rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-on-surface-variant after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary-container shadow-inner"></div>
-                </label>
-              </div>
             </div>
           </aside>
 
@@ -1397,7 +1368,7 @@ export default function Products() {
             <div className="shrink-0 w-full sm:w-auto">
               <button
                 type="button"
-                onClick={() => navigate("/pronunciation")}
+                onClick={() => navigate("/test-de-nivel")}
                 className="w-full sm:w-auto px-8 py-4 rounded-full bg-gradient-to-r from-primary-container to-secondary-container hover:from-primary-container/90 hover:to-secondary-container/90 text-on-primary-container text-sm sm:text-base font-bold shadow-[0_0_30px_rgba(124,58,237,0.45)] hover:shadow-[0_0_40px_rgba(124,58,237,0.65)] hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center justify-center gap-2.5"
               >
                 <span className="material-symbols-outlined text-[22px]">auto_awesome</span>

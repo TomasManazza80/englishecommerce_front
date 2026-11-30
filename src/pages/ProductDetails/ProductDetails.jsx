@@ -384,9 +384,6 @@ export default function ProductDetails() {
             {/* Main Title */}
             <h1 className="text-2xl sm:text-4xl lg:text-5xl font-extrabold text-on-surface tracking-tight leading-[1.18] sm:leading-[1.15]">
               {product?.nombre}
-              <span className="block mt-1 text-transparent bg-clip-text bg-gradient-to-r from-on-surface via-primary to-secondary">
-                con Inteligencia Artificial
-              </span>
             </h1>
 
             {/* Subtitle / Description */}
@@ -396,7 +393,7 @@ export default function ProductDetails() {
             </p>
 
             {/* KPI / Social Proof Row */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-surface-container-low p-4 rounded-2xl border border-white/5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-surface-container-low p-4 rounded-2xl border border-white/5">
               <div className="flex flex-col">
                 <div className="flex items-center gap-1 text-tertiary">
                   <span className="material-symbols-outlined text-[18px]" style={{ fontVariationSettings: "'FILL' 1" }}>
@@ -413,10 +410,6 @@ export default function ProductDetails() {
               <div className="flex flex-col">
                 <span className="text-xl font-bold text-on-surface">12 Sem.</span>
                 <span className="text-xs text-on-surface-variant">Acceso vitalicio</span>
-              </div>
-              <div className="flex flex-col">
-                <span className="text-xl font-bold text-on-surface">CEFR</span>
-                <span className="text-xs text-on-surface-variant">Certificado Oficial</span>
               </div>
             </div>
 
@@ -502,25 +495,12 @@ export default function ProductDetails() {
 
                 <button
                   type="button"
-                  onClick={() => window.open("https://wa.me/+5493424213813", "_blank")}
+                  onClick={() => window.open("https://wa.me/+5493425466816", "_blank")}
                   className="w-full py-3 px-6 rounded-full bg-surface-container-high/80 text-on-surface hover:bg-surface-container-highest font-semibold text-xs sm:text-sm text-center transition-all flex items-center justify-center gap-2 border border-white/5"
                 >
                   <span className="material-symbols-outlined text-[18px]">chat</span>
                   Consultar por WhatsApp
                 </button>
-              </div>
-
-              {/* Trust & Guarantees */}
-              <div className="flex items-center justify-center gap-4 text-outline text-xs pt-1">
-                <div className="flex items-center gap-1">
-                  <span className="material-symbols-outlined text-[16px] text-secondary">verified_user</span>
-                  <span>Garantía de Satisfacción</span>
-                </div>
-                <span>•</span>
-                <div className="flex items-center gap-1">
-                  <span className="material-symbols-outlined text-[16px] text-tertiary">all_inclusive</span>
-                  <span>Acceso de por vida</span>
-                </div>
               </div>
 
               {/* Includes Quick List */}

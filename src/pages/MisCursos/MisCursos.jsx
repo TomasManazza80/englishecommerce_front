@@ -1404,7 +1404,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
 
                 <div className="flex flex-col gap-3">
                   <a
-                    href={`https://wa.me/+5493424213813?text=${encodeURIComponent(
+                    href={`https://wa.me/+5493425466816?text=${encodeURIComponent(
                       `¡Hola English Bloom! Solicito la activación de mi acceso al curso. Mi código de verificación es: ${pendingOrder.verificationCode || ""}`
                     )}`}
                     target="_blank"

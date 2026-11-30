@@ -5,6 +5,8 @@ import { motion, AnimatePresence } from "framer-motion";
 import heroVideo from "../../images/fondo.mp4";
 import { useTypewriter } from "../../hooks/useTypewriter.js";
 import CmsContext from "../../store/CmsContext.jsx";
+import { jsPDF } from "jspdf";
+import Swal from "sweetalert2";
 
 const HERO_TYPEWRITER_PHRASES = [
   "Habla con Fluidez",
@@ -399,6 +401,7 @@ const CATEGORY_PILLS = [
 const HOME = () => {
   const [courses, setCourses] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [downloadingCatalog, setDownloadingCatalog] = useState(false);
   const [selectedAudience, setSelectedAudience] = useState("all");
   const [activeCategoryTab, setActiveCategoryTab] = useState("all");
   const videoRef = useRef(null);
@@ -455,6 +458,156 @@ const HOME = () => {
     };
     fetchCourses();
   }, []);
+
+  const handleDownloadCatalogPdf = async () => {
+    if (downloadingCatalog) return;
+    setDownloadingCatalog(true);
+    try {
+      let catalogCourses = courses;
+      try {
+        const res = await fetch(`${API_URL}/products?page=1&limit=100`);
+        const raw = await res.json();
+        const list = Array.isArray(raw) ? raw : (raw?.products || []);
+        if (Array.isArray(list) && list.length > 0) {
+          const valid = list.filter((p) => p.nombre && !p.nombre.toLowerCase().includes("impresora"));
+          const info = valid.filter((p) => p.esInfoproducto);
+          catalogCourses = info.length > 0 ? info : valid;
+        }
+      } catch {
+        // Fallback to courses already in state
+      }
+
+      if (!catalogCourses || catalogCourses.length === 0) {
+        Swal.fire({
+          title: "Sin cursos disponibles",
+          text: "No se encontraron cursos disponibles para generar el catálogo en este momento.",
+          icon: "info",
+          background: "#1e192b",
+          color: "#e8def9",
+          confirmButtonColor: "#7c3aed"
+        });
+        return;
+      }
+
+      const doc = new jsPDF({ unit: "mm", format: "a4" });
+      const pageW = doc.internal.pageSize.getWidth();
+      const pageH = doc.internal.pageSize.getHeight();
+      const margin = 15;
+      const contentW = pageW - margin * 2;
+
+      const drawHeader = () => {
+        doc.setFillColor(21, 16, 35);
+        doc.rect(0, 0, pageW, 34, "F");
+        doc.setTextColor(255, 255, 255);
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(18);
+        doc.text("English Bloom Academy", margin, 15);
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(10);
+        doc.setTextColor(210, 187, 255);
+        doc.text("Catálogo Oficial de Cursos • Precios Actualizados", margin, 23);
+        const dateStr = new Date().toLocaleDateString("es-AR");
+        doc.setTextColor(200, 200, 215);
+        doc.setFontSize(9);
+        doc.text(dateStr, pageW - margin, 23, { align: "right" });
+      };
+
+      drawHeader();
+      let y = 44;
+
+      catalogCourses.forEach((c, idx) => {
+        const title = String(c.nombre || `Curso ${idx + 1}`).trim();
+        const metaParts = [c.categoria, c.subcategoria].filter(Boolean);
+        const meta = metaParts.join(" • ");
+        const rawPrice = c.precioVenta ?? c.variantes?.[0]?.precioAlPublico ?? c.precio;
+        const priceText =
+          rawPrice !== undefined && rawPrice !== null && rawPrice !== ""
+            ? `$${Number(rawPrice).toLocaleString("en-US")}`
+            : "Consultar";
+
+        const rawDesc = String(c.descripcion || "Programa de inglés con práctica guiada y material descargable.")
+          .replace(/\s+/g, " ")
+          .trim();
+        const shortDesc = rawDesc.length > 210 ? `${rawDesc.slice(0, 207)}...` : rawDesc;
+
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(12);
+        const titleLines = doc.splitTextToSize(title, contentW - 38);
+
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(9.5);
+        const descLines = doc.splitTextToSize(shortDesc, contentW - 8);
+
+        const cardH = 14 + titleLines.length * 5.2 + (meta ? 5 : 0) + descLines.length * 4.4;
+
+        if (y + cardH > pageH - 18) {
+          doc.addPage();
+          drawHeader();
+          y = 44;
+        }
+
+        doc.setFillColor(248, 246, 253);
+        doc.setDrawColor(225, 217, 245);
+        doc.roundedRect(margin, y, contentW, cardH, 3, 3, "FD");
+
+        // Title
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(11.5);
+        doc.setTextColor(25, 18, 45);
+        doc.text(titleLines, margin + 4, y + 7);
+
+        // Price badge
+        doc.setFillColor(124, 58, 237);
+        doc.roundedRect(pageW - margin - 34, y + 3.5, 30, 7.5, 2, 2, "F");
+        doc.setTextColor(255, 255, 255);
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(10);
+        doc.text(priceText, pageW - margin - 19, y + 8.6, { align: "center" });
+
+        let cursorY = y + 7 + titleLines.length * 5.2;
+
+        if (meta) {
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(8.5);
+          doc.setTextColor(109, 40, 217);
+          doc.text(meta, margin + 4, cursorY);
+          cursorY += 5;
+        }
+
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(9.5);
+        doc.setTextColor(70, 65, 85);
+        doc.text(descLines, margin + 4, cursorY);
+
+        y += cardH + 5;
+      });
+
+      const totalPages = doc.internal.getNumberOfPages();
+      for (let i = 1; i <= totalPages; i++) {
+        doc.setPage(i);
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(8);
+        doc.setTextColor(130, 125, 145);
+        doc.text(`Página ${i} de ${totalPages} • English Bloom Academy`, pageW / 2, pageH - 8, {
+          align: "center"
+        });
+      }
+
+      doc.save("Catalogo-English-Bloom-Academy.pdf");
+    } catch (err) {
+      console.error("Error generando el catálogo PDF:", err);
+      Swal.fire({
+        title: "Error al generar PDF",
+        text: "No se pudo generar el catálogo. Intenta nuevamente.",
+        icon: "error",
+        background: "#1e192b",
+        color: "#e8def9",
+        confirmButtonColor: "#7c3aed"
+      });
+    } finally {
+      setDownloadingCatalog(false);
+    }
+  };
 
   const getCourseImage = (c, fallbackIndex = 0) => {
     let img = "";
@@ -1039,6 +1192,46 @@ const HOME = () => {
             )}
 
             {/* ========================================== */}
+            {/* BANNER TEST DE DIAGNÓSTICO DE NIVEL MCER */}
+            {/* ========================================== */}
+            <div className="relative rounded-3xl bg-gradient-to-r from-surface-container-low via-surface-container to-surface-container-low p-6 sm:p-8 md:p-10 overflow-hidden shadow-xl border border-white/10">
+              <div className="absolute -right-20 -bottom-20 w-80 h-80 bg-primary-container/25 rounded-full blur-[90px] pointer-events-none blob-wander-a"></div>
+              <div className="absolute -left-16 -top-16 w-64 h-64 bg-tertiary-container/20 rounded-full blur-[80px] pointer-events-none blob-wander-b"></div>
+
+              <div className="relative z-10 flex flex-col lg:flex-row items-center justify-between gap-6 lg:gap-8">
+                <div className="flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-left gap-5 max-w-3xl">
+                  <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-primary-container/30 flex items-center justify-center text-primary shrink-0 shadow-[0_0_24px_rgba(124,58,237,0.35)] border border-primary/20">
+                    <span className="material-symbols-outlined text-[32px] sm:text-[36px]">psychology</span>
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <div className="inline-flex items-center gap-2 self-center sm:self-start">
+                      <span className="w-2 h-2 rounded-full bg-tertiary"></span>
+                      <span className="text-[11px] font-bold tracking-widest text-secondary uppercase">
+                        Diagnóstico Adaptativo con IA
+                      </span>
+                    </div>
+                    <h3 className="text-xl sm:text-2xl md:text-3xl text-on-surface font-extrabold leading-tight">
+                      ¿No estás seguro de cuál es tu nivel exacto?
+                    </h3>
+                    <p className="text-xs sm:text-sm text-on-surface-variant max-w-xl leading-relaxed">
+                      Realiza nuestro test diagnóstico adaptativo en 5 minutos. Evaluaremos tu gramática, vocabulario, lectura y comprensión auditiva para recomendarte el curso ideal para vos.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="shrink-0 w-full sm:w-auto">
+                  <Link
+                    to="/test-de-nivel"
+                    className="w-full sm:w-auto px-7 sm:px-8 py-3.5 sm:py-4 rounded-full bg-gradient-to-r from-primary-container to-secondary-container hover:from-primary-container/90 hover:to-secondary-container/90 text-on-primary-container text-sm sm:text-base font-bold shadow-[0_0_30px_rgba(124,58,237,0.45)] hover:shadow-[0_0_40px_rgba(124,58,237,0.65)] hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center justify-center gap-2.5"
+                  >
+                    <span className="material-symbols-outlined text-[22px]">auto_awesome</span>
+                    <span>Iniciar Test de Diagnóstico Gratuito</span>
+                  </Link>
+                </div>
+              </div>
+            </div>
+
+            {/* ========================================== */}
             {/* BLOQUE 2: PARA DOCENTES */}
             {/* ========================================== */}
             {(activeCategoryTab === "all" || activeCategoryTab === "docentes") && (
@@ -1305,13 +1498,15 @@ const HOME = () => {
               </div>
 
               <div className="flex flex-col sm:flex-row items-center gap-3 shrink-0 relative z-10 w-full sm:w-auto">
-                <Link
-                  to="/products"
-                  className="w-full sm:w-auto px-7 py-3 rounded-full bg-white hover:bg-bloom-100 text-bloom-900 text-xs font-bold uppercase tracking-wide flex items-center justify-center gap-2 shadow-lg transition-transform hover:-translate-y-0.5 duration-200"
+                <button
+                  type="button"
+                  onClick={handleDownloadCatalogPdf}
+                  disabled={downloadingCatalog}
+                  className="w-full sm:w-auto px-7 py-3 rounded-full bg-white hover:bg-bloom-100 disabled:opacity-60 text-bloom-900 text-xs font-bold uppercase tracking-wide flex items-center justify-center gap-2 shadow-lg transition-transform hover:-translate-y-0.5 duration-200 cursor-pointer"
                 >
                   <span className="material-symbols-outlined text-[18px]">download</span>
-                  <span>Descargar Catálogo Completo (PDF)</span>
-                </Link>
+                  <span>{downloadingCatalog ? "Generando PDF..." : "Descargar Catálogo Completo (PDF)"}</span>
+                </button>
                 <Link
                   to="/pronunciation"
                   className="w-full sm:w-auto px-6 py-3 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors text-center border border-white/20 backdrop-blur-sm"

@@ -6,7 +6,7 @@ const CmsContext = createContext();
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
 // Genera una clave determinística a partir del texto original y la ruta
-const buildStableTextKey = (pathname, tagName, originalText) => {
+export const buildStableTextKey = (pathname, tagName, originalText) => {
   const cleanPath = (pathname || "home").replace(/[^a-zA-Z0-9]/g, "_") || "home";
   const cleanText = String(originalText || "")
     .trim()

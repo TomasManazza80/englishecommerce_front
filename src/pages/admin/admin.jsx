@@ -30,7 +30,8 @@ import {
   FiImage,
   FiShield,
   FiBell,
-  FiCheckCircle
+  FiCheckCircle,
+  FiUsers
 } from "react-icons/fi";
 import Swal from "sweetalert2";
 import {
@@ -73,6 +74,7 @@ import LiveEditor from "./cargaDeContenido/LiveEditor.jsx";
 import AdminCreatePack from "./adminSpeaking/AdminCreatePack.jsx";
 import AdminPackInventory from "./adminSpeaking/AdminPackInventory.jsx";
 import AdminStudentAccess from "./AdminStudentAccess.jsx";
+import AdminDiagnosticLeads from "./AdminDiagnosticLeads.jsx";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -130,6 +132,12 @@ const ADMIN_MENU_GROUPS = [
         label: "Alumnos Registrados",
         subtitle: "Base de usuarios y cursos activos",
         icon: FiUser
+      },
+      {
+        id: "diagnosticLeads",
+        label: "Leads Test de Nivel",
+        subtitle: "Diagnósticos y niveles MCER",
+        icon: FiActivity
       }
     ]
   },
@@ -202,15 +210,26 @@ const Admin = () => {
   const [fechaFin, setFechaFin] = useState("");
   const [pendingSalesCount, setPendingSalesCount] = useState(0);
   const [showNotificationMenu, setShowNotificationMenu] = useState(false);
+  const [visitStats, setVisitStats] = useState({
+    totalEntries: 0,
+    uniqueVisitors: 0,
+    todayEntries: 0,
+    registeredUsers: 0
+  });
+  const [showVisitsMenu, setShowVisitsMenu] = useState(false);
 
   const dateInicioRef = useRef(null);
   const dateFinRef = useRef(null);
   const notificationRef = useRef(null);
+  const visitsRef = useRef(null);
 
   useEffect(() => {
     const handleClickOutside = (e) => {
       if (notificationRef.current && !notificationRef.current.contains(e.target)) {
         setShowNotificationMenu(false);
+      }
+      if (visitsRef.current && !visitsRef.current.contains(e.target)) {
+        setShowVisitsMenu(false);
       }
     };
     document.addEventListener("mousedown", handleClickOutside);
@@ -235,13 +254,30 @@ const Admin = () => {
   const obtenerDatos = async () => {
     setLoading(true);
     try {
-      const [prod, vent, rec, caja, studentAccessRes] = await Promise.all([
+      const token = localStorage.getItem("token");
+      const [prod, vent, rec, caja, studentAccessRes, visitsRes] = await Promise.all([
         axios.get(`${API_URL}/products`).catch(() => ({ data: [] })),
         axios.get(`${API_URL}/boughtProduct/AllboughtProducts`).catch(() => ({ data: [] })),
         axios.get(`${API_URL}/recaudacionFinal`).catch(() => ({ data: [] })),
         axios.get(`${API_URL}/pagoCaja/pagos`).catch(() => ({ data: [] })),
-        axios.get(`${API_URL}/api/admin/student-access`).catch(() => ({ data: [] }))
+        axios.get(`${API_URL}/api/admin/student-access`).catch(() => ({ data: [] })),
+        token
+          ? axios
+              .get(`${API_URL}/api/admin/visits/summary`, {
+                headers: { Authorization: `Bearer ${token}` }
+              })
+              .catch(() => ({ data: null }))
+          : Promise.resolve({ data: null })
       ]);
+
+      if (visitsRes?.data) {
+        setVisitStats({
+          totalEntries: Number(visitsRes.data.totalEntries) || 0,
+          uniqueVisitors: Number(visitsRes.data.uniqueVisitors) || 0,
+          todayEntries: Number(visitsRes.data.todayEntries) || 0,
+          registeredUsers: Number(visitsRes.data.registeredUsers) || 0
+        });
+      }
 
       const orders = Array.isArray(studentAccessRes?.data) ? studentAccessRes.data : [];
       const pendingApprovalOrders = orders.filter((o) => !o.accessGranted);
@@ -533,6 +569,67 @@ const Admin = () => {
 
           {/* Botones de Acceso Rápido Estandarizados & Notificaciones */}
           <div className="flex items-center gap-2.5 shrink-0">
+            {/* ── CONTADOR SUTIL DE INGRESOS AL SISTEMA ── */}
+            <div className="relative" ref={visitsRef}>
+              <button
+                type="button"
+                onClick={() => setShowVisitsMenu((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-xl bg-white hover:bg-[#F3F2EE] border border-[#E6E6E1] text-xs text-neutral-600 shadow-2xs transition-colors"
+                title="Personas que ingresaron al sistema"
+              >
+                <FiUsers className="w-3.5 h-3.5 text-neutral-400" />
+                <span className="font-semibold text-neutral-800 tabular-nums">
+                  {visitStats.totalEntries.toLocaleString("es-AR")}
+                </span>
+                <span className="hidden xl:inline text-[11px] text-neutral-400">ingresos</span>
+              </button>
+
+              <AnimatePresence>
+                {showVisitsMenu && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 8, scale: 0.96 }}
+                    transition={{ duration: 0.14 }}
+                    className="absolute right-0 mt-2 w-60 bg-white border border-[#ECECE6] rounded-2xl shadow-xl z-50 p-3.5 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between border-b border-[#F1F1EB] pb-2">
+                      <span className="text-[11px] font-bold text-neutral-800 uppercase tracking-wider">
+                        Ingresos al sistema
+                      </span>
+                      <FiUsers className="w-3.5 h-3.5 text-neutral-400" />
+                    </div>
+                    <div className="space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between text-neutral-600">
+                        <span>Ingresos totales</span>
+                        <span className="font-bold text-neutral-900 tabular-nums">
+                          {visitStats.totalEntries.toLocaleString("es-AR")}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-neutral-600">
+                        <span>Visitantes únicos</span>
+                        <span className="font-semibold text-neutral-800 tabular-nums">
+                          {visitStats.uniqueVisitors.toLocaleString("es-AR")}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-neutral-600">
+                        <span>Hoy</span>
+                        <span className="font-semibold text-emerald-600 tabular-nums">
+                          {visitStats.todayEntries.toLocaleString("es-AR")}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-neutral-600 pt-1 border-t border-[#F4F4EF]">
+                        <span>Usuarios registrados</span>
+                        <span className="font-semibold text-neutral-800 tabular-nums">
+                          {visitStats.registeredUsers.toLocaleString("es-AR")}
+                        </span>
+                      </div>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
             {/* ── SECCIÓN DE NOTIFICACIONES ── */}
             <div className="relative" ref={notificationRef}>
               <button
@@ -925,6 +1022,7 @@ const Admin = () => {
           {seccionActiva === "cargar" && <CargaDeProductos />}
           {seccionActiva === "likes" && <LikesControl />}
           {seccionActiva === "studentAccess" && <AdminStudentAccess onUpdate={obtenerDatos} />}
+          {seccionActiva === "diagnosticLeads" && <AdminDiagnosticLeads />}
           {seccionActiva === "ventasOnline" && <VentasEcommerceOnline />}
           {seccionActiva === "ventasLocal" && <HistorialDeVentasLocal />}
           {seccionActiva === "historialRecaudacionFinal" && <HistorialRecaudacionFinal />}

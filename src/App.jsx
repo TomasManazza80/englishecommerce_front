@@ -17,6 +17,31 @@ function App() {
   const lenisRef = useRef();
 
   useEffect(() => {
+    const trackSystemVisit = async () => {
+      if (window.location.pathname.startsWith("/admin")) return;
+      if (sessionStorage.getItem("bloom_visit_tracked")) return;
+      try {
+        let visitorKey = localStorage.getItem("bloom_visitor_key");
+        if (!visitorKey) {
+          visitorKey =
+            typeof crypto !== "undefined" && crypto.randomUUID
+              ? crypto.randomUUID()
+              : `v_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+          localStorage.setItem("bloom_visitor_key", visitorKey);
+        }
+        sessionStorage.setItem("bloom_visit_tracked", "1");
+        await axios.post(`${API_URL}/api/visits/track`, {
+          visitorKey,
+          entryPath: window.location.pathname,
+        });
+      } catch {
+        // Silencioso para no afectar la navegación del visitante
+      }
+    };
+    trackSystemVisit();
+  }, []);
+
+  useEffect(() => {
     const fetchRole = async () => {
       if (token) {
         try {

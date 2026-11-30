@@ -28,6 +28,7 @@ import MisCursos from "../pages/MisCursos/MisCursos.jsx";
 import AdminPronunciation from "../pages/AdminPronunciation.jsx";
 import StudentPronunciation from "../pages/StudentPronunciation.jsx";
 import StudentChat from "../pages/StudentChat.jsx";
+import DiagnosticTest from "../pages/DiagnosticTest/DiagnosticTest.jsx";
 
 
 
@@ -81,6 +82,7 @@ function MyRoutes() {
             <Route index element={<Fproduct />} />
           </Route>
           <Route path="products" element={<Products />}></Route>
+          <Route path="test-de-nivel" element={<DiagnosticTest />} />
           <Route path="success" element={<PagoExitoso />} />
           <Route path="pagoExitoso" element={<PagoExitoso />} />
           <Route path="pago-fallido" element={<PagoFallido />} />
