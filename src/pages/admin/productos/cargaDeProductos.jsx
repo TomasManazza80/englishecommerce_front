@@ -932,7 +932,7 @@ export default function CargaDeProductos() {
           scenarioCount: scenarioCountToGenerate,
           audience: nuevoProducto.audience || "estudiantes"
         },
-        { timeout: 60000 }
+        { timeout: 120000 }
       );
 
       const generatedScenarios = Array.isArray(res.data?.scenarios) ? res.data.scenarios : [];
@@ -944,25 +944,54 @@ export default function CargaDeProductos() {
       clearInterval(progressTimer);
       setPdfGenerationProgress(100);
 
-      setNuevoProducto((prev) => {
-        const existing = Array.isArray(prev.speakingActivities) ? prev.speakingActivities : [];
-        const merged = [...existing, ...generatedScenarios].map((sc, i) => ({
-          ...sc,
-          num: String(i + 1).padStart(2, "0")
-        }));
-        return {
-          ...prev,
-          speakingActivities: merged
-        };
-      });
+      const existing = Array.isArray(nuevoProducto.speakingActivities)
+        ? nuevoProducto.speakingActivities
+        : [];
+      let replaceExisting = false;
 
-      setActiveScenarioIdx(0);
+      if (existing.length > 0) {
+        const modeChoice = await Swal.fire({
+          title: `Se extrajeron ${generatedScenarios.length} escenario(s) del PDF`,
+          text: `Ya hay ${existing.length} escenario(s) cargado(s). ¿Deseas reemplazarlos o agregar los nuevos al final?`,
+          icon: "question",
+          showDenyButton: true,
+          showCancelButton: true,
+          confirmButtonText: "Reemplazar actuales",
+          denyButtonText: "Agregar al final",
+          cancelButtonText: "Cancelar",
+          confirmButtonColor: "#19191B",
+          denyButtonColor: "#7c3aed",
+          cancelButtonColor: "#64748b"
+        });
+        if (modeChoice.isDismissed) return;
+        replaceExisting = modeChoice.isConfirmed;
+      }
+
+      const nextBase = replaceExisting
+        ? generatedScenarios
+        : [...existing, ...generatedScenarios];
+      const merged = nextBase.map((sc, i) => ({
+        ...sc,
+        num: String(i + 1).padStart(2, "0")
+      }));
+
+      setNuevoProducto((prev) => ({
+        ...prev,
+        speakingActivities: merged
+      }));
+
+      const totalQuestions = generatedScenarios.reduce(
+        (acc, sc) => acc + (Array.isArray(sc.questions) ? sc.questions.length : 0),
+        0
+      );
+
+      setActiveScenarioIdx(replaceExisting ? 0 : existing.length);
       setActiveQuestionIdx(0);
       setStep(3);
 
       Swal.fire({
         title: "¡Ejercicios IA generados desde el PDF!",
-        text: `Se crearon ${generatedScenarios.length} escenarios interactivos con el formato de práctica oral.`,
+        text: `Se ${replaceExisting ? "cargaron" : "crearon"} ${generatedScenarios.length} escenario(s) con ${totalQuestions} pregunta(s) con el formato de práctica oral.`,
         icon: "success",
         confirmButtonColor: "#0f172a"
       });

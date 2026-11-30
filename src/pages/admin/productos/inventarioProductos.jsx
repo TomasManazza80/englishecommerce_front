@@ -1162,7 +1162,7 @@ const FormularioEditarModal = ({
           scenarioCount: scenarioCountToGenerate,
           audience: editado.audience || "estudiantes"
         },
-        { timeout: 60000 }
+        { timeout: 120000 }
       );
 
       const generatedScenarios = Array.isArray(res.data?.scenarios) ? res.data.scenarios : [];
@@ -2664,7 +2664,6 @@ const InventarioProductos = () => {
     }
   };
 
-  const [generatingAiCourseId, setGeneratingAiCourseId] = useState(null);
   const [extractingPdfCourseId, setExtractingPdfCourseId] = useState(null);
   const pdfExtractTargetCourseRef = useRef(null);
   const cardPdfInputRef = useRef(null);
@@ -2680,13 +2679,38 @@ const InventarioProductos = () => {
     e.target.value = null;
     if (!file || !producto) return;
 
+    const countChoice = await Swal.fire({
+      title: "Cantidad de escenarios a generar",
+      text: `Archivo seleccionado: "${file.name}". Cada escenario incluirá 3 preguntas.`,
+      input: "select",
+      inputOptions: {
+        3: "3 Escenarios (9 preguntas)",
+        5: "5 Escenarios (15 preguntas)",
+        10: "10 Escenarios (30 preguntas)",
+        15: "15 Escenarios (45 preguntas)"
+      },
+      inputValue: "5",
+      showCancelButton: true,
+      confirmButtonText: "Generar con IA",
+      cancelButtonText: "Cancelar",
+      confirmButtonColor: "#19191B",
+      cancelButtonColor: "#64748b"
+    });
+
+    if (!countChoice.isConfirmed) {
+      pdfExtractTargetCourseRef.current = null;
+      return;
+    }
+
+    const selectedScenarioCount = Number(countChoice.value) || 5;
+
     setExtractingPdfCourseId(producto.id);
     Swal.fire({
       title: "Analizando PDF con IA...",
       html: `
         <div style="display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 10px 0;">
-          <p style="font-size: 14px; font-weight: 600; color: #0f172a;">Extrayendo escenarios y preguntas exactas de "${file.name}"...</p>
-          <p style="font-size: 12px; color: #64748b;">Si el PDF contiene preguntas numeradas o escenarios, se conservarán textualmente</p>
+          <p style="font-size: 14px; font-weight: 600; color: #0f172a;">Generando ${selectedScenarioCount} escenarios (${selectedScenarioCount * 3} preguntas) desde "${file.name}"...</p>
+          <p style="font-size: 12px; color: #64748b;">Extrayendo vocabulario clave y creando 3 preguntas por escenario</p>
         </div>
       `,
       allowOutsideClick: false,
@@ -2710,10 +2734,10 @@ const InventarioProductos = () => {
         {
           pdfBase64,
           fileName: file.name,
-          scenarioCount: 5,
+          scenarioCount: selectedScenarioCount,
           audience: producto.audience || "estudiantes"
         },
-        { timeout: 60000 }
+        { timeout: 120000 }
       );
 
       const extracted = Array.isArray(res.data?.scenarios) ? res.data.scenarios : [];
@@ -2826,87 +2850,6 @@ const InventarioProductos = () => {
     } finally {
       setExtractingPdfCourseId(null);
       pdfExtractTargetCourseRef.current = null;
-    }
-  };
-
-  const handleGenerarActividadesIA = async (producto) => {
-    const fileCount = Array.isArray(producto.archivosInfoproducto) ? producto.archivosInfoproducto.length : 0;
-    const confirm = await Swal.fire({
-      title: "Crear Actividades con IA",
-      html: `
-        <div style="text-align: left; font-size: 13px; line-height: 1.5; color: #475569;">
-          <p>¿Deseas que la IA analice el temario y los archivos de <b>"${producto.nombre}"</b> ${fileCount > 0 ? `(${fileCount} archivo(s))` : ""} para generar automáticamente los <b>15 escenarios interactivos</b> de práctica?</p>
-          <p style="margin-top: 8px; color: #64748b; font-size: 12px;">Se crearán preguntas guiadas con pistas gramaticales y vocabulario clave listos para los alumnos.</p>
-        </div>
-      `,
-      icon: "question",
-      showCancelButton: true,
-      confirmButtonText: "✨ Sí, Generar con IA",
-      cancelButtonText: "Cancelar",
-      confirmButtonColor: "#7c3aed",
-      cancelButtonColor: "#64748b"
-    });
-
-    if (!confirm.isConfirmed) return;
-
-    setGeneratingAiCourseId(producto.id);
-
-    Swal.fire({
-      title: "Generando Actividades...",
-      html: `
-        <div style="display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 10px 0;">
-          <p style="font-size: 14px; font-weight: 600; color: #6d28d9;">Analizando temario y archivos del curso con IA...</p>
-          <p style="font-size: 12px; color: #64748b;">Diseñando los 15 escenarios interactivos con preguntas y vocabulario</p>
-        </div>
-      `,
-      allowOutsideClick: false,
-      allowEscapeKey: false,
-      showConfirmButton: false,
-      didOpen: () => {
-        Swal.showLoading();
-      }
-    });
-
-    try {
-      const res = await axios.post(`${API_URL}/products/${producto.id}/generate-ai-activities`, {
-        count: 15
-      });
-
-      if (res.data?.success && Array.isArray(res.data?.scenarios)) {
-        const newScenarios = res.data.scenarios;
-        setProductos((prev) =>
-          prev.map((p) =>
-            p.id === producto.id ? { ...p, speakingActivities: newScenarios } : p
-          )
-        );
-
-        const resultModal = await Swal.fire({
-          title: "¡Actividades Creadas!",
-          text: `Se crearon con éxito ${newScenarios.length} escenarios interactivos basados en el material del curso.`,
-          icon: "success",
-          showCancelButton: true,
-          confirmButtonText: "👁️ Ver Vista Previa",
-          cancelButtonText: "Cerrar",
-          confirmButtonColor: "#7c3aed",
-          cancelButtonColor: "#64748b"
-        });
-
-        if (resultModal.isConfirmed) {
-          setPreviewProduct({ ...producto, speakingActivities: newScenarios });
-        }
-      } else {
-        throw new Error(res.data?.message || "No se recibieron actividades válidas.");
-      }
-    } catch (err) {
-      console.error("Error generando actividades:", err);
-      Swal.fire({
-        title: "Error al generar actividades",
-        text: err.response?.data?.message || err.message || "No se pudo conectar con el motor de IA.",
-        icon: "error",
-        confirmButtonColor: "#7c3aed"
-      });
-    } finally {
-      setGeneratingAiCourseId(null);
     }
   };
 
@@ -3273,7 +3216,7 @@ const InventarioProductos = () => {
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={extractingPdfCourseId === producto.id || generatingAiCourseId === producto.id}
+                      disabled={extractingPdfCourseId === producto.id}
                       onClick={() => handleTriggerCardPdfExtract(producto)}
                       className="h-9 px-3.5 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6] transition-colors disabled:opacity-60 whitespace-nowrap"
                       title="Subir un PDF para extraer exactamente sus escenarios y preguntas (o generarlos con IA)"
@@ -3287,26 +3230,6 @@ const InventarioProductos = () => {
                         <>
                           <FiUploadCloud className="w-3.5 h-3.5" />
                           <span>Extraer Preguntas de PDF</span>
-                        </>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={generatingAiCourseId === producto.id || extractingPdfCourseId === producto.id}
-                      onClick={() => handleGenerarActividadesIA(producto)}
-                      className="h-9 px-3.5 text-xs font-semibold rounded-xl inline-flex items-center justify-center gap-2 bg-gradient-to-r from-purple-600 via-indigo-600 to-violet-700 hover:from-purple-700 hover:to-violet-800 text-white shadow-xs hover:shadow transition-all disabled:opacity-60 whitespace-nowrap"
-                      title="Crear automáticamente las 15 actividades de speaking analizando los archivos del curso con IA"
-                    >
-                      {generatingAiCourseId === producto.id ? (
-                        <>
-                          <FiRefreshCcw className="w-3.5 h-3.5 animate-spin text-purple-200" />
-                          <span>Generando...</span>
-                        </>
-                      ) : (
-                        <>
-                          <FiCpu className="w-3.5 h-3.5 text-purple-200" />
-                          <span>Crear Actividades con IA</span>
                         </>
                       )}
                     </button>
