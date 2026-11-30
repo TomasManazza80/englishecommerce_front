@@ -1983,22 +1983,41 @@ export default function CargaDeProductos() {
                     O genera desde un PDF cargado en el Paso 2:
                   </span>
                   {nuevoProducto.archivosInfoproducto
-                    .filter((f) => f._pdfBase64)
-                    .map((pdfFile, pIdx) => (
-                      <button
-                        key={pIdx}
-                        type="button"
-                        disabled={generatingFromPdf}
-                        onClick={() =>
-                          generateScenariosFromPdfBase64(pdfFile._pdfBase64, pdfFile.name)
-                        }
-                        className="h-9 px-3 rounded-xl bg-[#F3F2EE] hover:bg-neutral-200 text-xs font-medium text-neutral-700 inline-flex items-center gap-2 border border-[#ECECE6] transition-colors"
+                    .map((pdfFile, originalIdx) => ({ pdfFile, originalIdx }))
+                    .filter(({ pdfFile: f }) => f._pdfBase64)
+                    .map(({ pdfFile, originalIdx }) => (
+                      <div
+                        key={originalIdx}
+                        className="h-9 pl-3 pr-1 rounded-xl bg-[#F3F2EE] text-xs font-medium text-neutral-700 inline-flex items-center gap-2 border border-[#ECECE6]"
                       >
                         <span>📄 {pdfFile.name}</span>
-                        <span className="text-xs bg-[#19191B] text-white px-2 py-0.5 rounded-xl">
+                        <button
+                          type="button"
+                          disabled={generatingFromPdf}
+                          onClick={() =>
+                            generateScenariosFromPdfBase64(pdfFile._pdfBase64, pdfFile.name)
+                          }
+                          className="h-7 px-2.5 text-xs bg-[#19191B] hover:bg-neutral-800 text-white rounded-lg transition-colors disabled:opacity-50"
+                        >
                           Generar IA
-                        </span>
-                      </button>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={generatingFromPdf}
+                          onClick={() =>
+                            setNuevoProducto((prev) => ({
+                              ...prev,
+                              archivosInfoproducto: prev.archivosInfoproducto.filter(
+                                (_, i) => i !== originalIdx
+                              )
+                            }))
+                          }
+                          className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-neutral-500 hover:text-red-700 hover:bg-red-50 transition-colors disabled:opacity-50"
+                          title="Eliminar PDF"
+                        >
+                          <FiTrash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     ))}
                 </div>
               )}
