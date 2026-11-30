@@ -214,28 +214,44 @@ const detectFileMetadata = (fileName = "", mime = "") => {
 const uploadFileToCloud = async (file, folder = "/products/materials") => {
   try {
     const authRes = await fetch(`${API_URL}/api/auth/imagekit`);
-    if (authRes.ok && import.meta.env.VITE_IMAGEKIT_PUBLIC_KEY) {
+    if (authRes.ok) {
       const authData = await authRes.json();
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("publicKey", import.meta.env.VITE_IMAGEKIT_PUBLIC_KEY);
-      formData.append("signature", authData.signature);
-      formData.append("expire", authData.expire);
-      formData.append("token", authData.token);
-      formData.append("fileName", file.name);
-      formData.append("folder", folder);
+      const ikPublicKey = import.meta.env.VITE_IMAGEKIT_PUBLIC_KEY || authData.publicKey;
+      if (ikPublicKey && authData.signature && authData.token) {
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("publicKey", ikPublicKey);
+        formData.append("signature", authData.signature);
+        formData.append("expire", authData.expire);
+        formData.append("token", authData.token);
+        formData.append("fileName", file.name);
+        formData.append("folder", folder);
 
-      const uploadRes = await fetch("https://upload.imagekit.io/api/v1/files/upload", {
-        method: "POST",
-        body: formData
-      });
-      if (uploadRes.ok) {
-        const data = await uploadRes.json();
-        return data.url;
+        const uploadRes = await fetch("https://upload.imagekit.io/api/v1/files/upload", {
+          method: "POST",
+          body: formData
+        });
+        if (uploadRes.ok) {
+          const data = await uploadRes.json();
+          if (data?.url) return data.url;
+        }
       }
     }
   } catch (err) {
-    console.warn("ImageKit upload fallback local URL:", err);
+    console.warn("ImageKit upload fallback backend:", err);
+  }
+
+  try {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("folder", folder);
+    const r = await fetch(`${API_URL}/api/auth/imagekit/upload`, { method: "POST", body: fd });
+    if (r.ok) {
+      const d = await r.json();
+      if (d?.url) return d.url;
+    }
+  } catch (err) {
+    console.warn("Backend upload falló:", err.message);
   }
 
   if (file.size <= 3 * 1024 * 1024) {
@@ -997,10 +1013,11 @@ export default function CargaDeProductos() {
       });
     } catch (error) {
       clearInterval(progressTimer);
-      console.error("Error generating scenarios from PDF:", error);
+      console.error("Error generating scenarios from PDF:", error.response?.data || error);
       Swal.fire({
         title: "No se pudieron generar los ejercicios con IA",
         text:
+          error.response?.data?.details ||
           error.response?.data?.error ||
           "El servicio de IA está temporalmente saturado o no pudo procesar el PDF. Intenta nuevamente en unos segundos.",
         icon: "warning",

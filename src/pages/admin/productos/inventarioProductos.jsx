@@ -250,26 +250,29 @@ const uploadFileToCloud = async (file, folder = "/products") => {
     const authRes = await fetch(`${API_URL}/api/auth/imagekit`);
     if (authRes.ok) {
       const authData = await authRes.json();
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("publicKey", import.meta.env.VITE_IMAGEKIT_PUBLIC_KEY);
-      formData.append("signature", authData.signature);
-      formData.append("expire", authData.expire);
-      formData.append("token", authData.token);
-      formData.append("fileName", file.name);
-      formData.append("folder", folder);
+      const ikPublicKey = import.meta.env.VITE_IMAGEKIT_PUBLIC_KEY || authData.publicKey;
+      if (ikPublicKey && authData.signature && authData.token) {
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("publicKey", ikPublicKey);
+        formData.append("signature", authData.signature);
+        formData.append("expire", authData.expire);
+        formData.append("token", authData.token);
+        formData.append("fileName", file.name);
+        formData.append("folder", folder);
 
-      const uploadRes = await fetch("https://upload.imagekit.io/api/v1/files/upload", {
-        method: "POST",
-        body: formData
-      });
-      if (uploadRes.ok) {
-        const data = await uploadRes.json();
-        if (data?.url) return data.url;
+        const uploadRes = await fetch("https://upload.imagekit.io/api/v1/files/upload", {
+          method: "POST",
+          body: formData
+        });
+        if (uploadRes.ok) {
+          const data = await uploadRes.json();
+          if (data?.url) return data.url;
+        }
       }
     }
   } catch (err) {
-    console.warn("Fallback local file reader:", err.message);
+    console.warn("Fallback upload backend:", err.message);
   }
 
   try {
@@ -1153,11 +1156,31 @@ const FormularioEditarModal = ({
     }, tickMs);
 
     try {
+      let resolvedBase64 = pdfBase64 || null;
+      let resolvedUrl = pdfUrl || null;
+
+      if (!resolvedBase64 && resolvedUrl) {
+        if (resolvedUrl.startsWith("data:")) {
+          resolvedBase64 = resolvedUrl.split(",")[1] || null;
+          resolvedUrl = null;
+        } else if (resolvedUrl.startsWith("blob:")) {
+          const blobRes = await fetch(resolvedUrl);
+          const blob = await blobRes.blob();
+          resolvedBase64 = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || "").split(",")[1] || null);
+            reader.onerror = (e) => reject(e);
+            reader.readAsDataURL(blob);
+          });
+          resolvedUrl = null;
+        }
+      }
+
       const res = await axios.post(
         `${API_URL}/api/pronunciation/generate-from-pdf`,
         {
-          pdfBase64,
-          pdfUrl,
+          pdfBase64: resolvedBase64,
+          pdfUrl: resolvedUrl,
           fileName,
           scenarioCount: scenarioCountToGenerate,
           audience: editado.audience || "estudiantes"
@@ -1222,10 +1245,11 @@ const FormularioEditarModal = ({
       });
     } catch (err) {
       clearInterval(progressTimer);
-      console.error("Error generating scenarios from PDF:", err);
+      console.error("Error generating scenarios from PDF:", err.response?.data || err);
       Swal.fire({
         title: "No se pudieron extraer las preguntas del PDF",
         text:
+          err.response?.data?.details ||
           err.response?.data?.error ||
           err.message ||
           "El servicio de IA está temporalmente saturado o no pudo procesar el PDF. Intenta nuevamente.",
