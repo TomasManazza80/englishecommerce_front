@@ -17,7 +17,8 @@ import {
   FiExternalLink,
   FiLock,
   FiUnlock,
-  FiAlertTriangle
+  FiAlertTriangle,
+  FiTrash2
 } from 'react-icons/fi';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3003';
@@ -28,6 +29,7 @@ export default function AdminStudentAccess({ onUpdate }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterTab, setFilterTab] = useState('all'); // 'all' | 'pending_access' | 'granted' | 'paid' | 'pending_payment'
   const [togglingId, setTogglingId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
   const [copiedCode, setCopiedCode] = useState(null);
 
   const fetchStudents = useCallback(async () => {
@@ -138,6 +140,69 @@ export default function AdminStudentAccess({ onUpdate }) {
       });
     } finally {
       setTogglingId(null);
+    }
+  };
+
+  const handleDeleteRequest = async (student) => {
+    const result = await Swal.fire({
+      title: '¿Eliminar esta petición?',
+      html: `
+        <div style="text-align: left; font-size: 13px; line-height: 1.5; color: #D1D5DB;">
+          <p><strong>Estudiante:</strong> ${student.name || 'Sin nombre'}</p>
+          <p><strong>Email:</strong> ${student.userEmail || 'Sin email'}</p>
+          <p><strong>Código:</strong> <code style="color: #A78BFA; font-weight: bold;">${student.verificationCode}</code></p>
+          <p style="margin-top: 10px; color: #F87171;">
+            Esta acción eliminará el registro permanentemente del listado de permisos${student.accessGranted ? ' y revocará su acceso asociado' : ''}.
+          </p>
+        </div>
+      `,
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonText: 'Sí, eliminar petición',
+      cancelButtonText: 'Cancelar',
+      confirmButtonColor: '#EF4444',
+      cancelButtonColor: '#374151',
+      background: '#19191B',
+      color: '#FFFFFF'
+    });
+
+    if (!result.isConfirmed) return;
+
+    setDeletingId(student.id);
+    try {
+      const token = localStorage.getItem('token');
+      const res = await axios.delete(`${API_URL}/api/admin/student-access/${student.id}`, {
+        headers: {
+          Authorization: `Bearer ${token}`
+        }
+      });
+
+      if (res.data?.success) {
+        setStudents((prev) => prev.filter((s) => s.id !== student.id));
+        Swal.fire({
+          icon: 'success',
+          title: 'Petición eliminada',
+          text: `Se eliminó la solicitud de ${student.name}.`,
+          background: '#19191B',
+          color: '#FFFFFF',
+          confirmButtonColor: '#7C3AED',
+          timer: 2000,
+          timerProgressBar: true
+        });
+        onUpdate?.();
+      }
+    } catch (err) {
+      console.error('Error deleting student request:', err);
+      Swal.fire({
+        icon: 'error',
+        title: 'Error al eliminar',
+        text: err?.response?.data?.error || 'No se pudo eliminar la petición.',
+        background: '#19191B',
+        color: '#FFFFFF',
+        confirmButtonColor: '#7C3AED'
+      });
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -500,11 +565,11 @@ export default function AdminStudentAccess({ onUpdate }) {
                     </div>
                   </div>
 
-                  {/* Acciones de Permiso (Botón Principal) */}
-                  <div className="flex items-center gap-3 shrink-0 w-full sm:w-auto justify-end border-t sm:border-t-0 pt-3 sm:pt-0">
+                  {/* Acciones de Permiso (Botón Principal + Eliminar) */}
+                  <div className="flex items-center gap-2.5 shrink-0 w-full sm:w-auto justify-end border-t sm:border-t-0 pt-3 sm:pt-0">
                     <button
                       type="button"
-                      disabled={isToggling}
+                      disabled={isToggling || deletingId === student.id}
                       onClick={() => handleToggleAccess(student)}
                       className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all shadow-sm ${
                         isGranted
@@ -521,6 +586,23 @@ export default function AdminStudentAccess({ onUpdate }) {
                       ) : (
                         <>
                           <FiUnlock className="w-3.5 h-3.5" /> Dar Permiso al Curso
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={deletingId === student.id || isToggling}
+                      onClick={() => handleDeleteRequest(student)}
+                      title="Eliminar petición"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold bg-white hover:bg-red-50 text-neutral-500 hover:text-red-600 border border-[#E2E2DC] hover:border-red-200 transition-all disabled:opacity-50"
+                    >
+                      {deletingId === student.id ? (
+                        <div className="w-3.5 h-3.5 border-2 border-red-500 border-t-transparent rounded-full animate-spin" />
+                      ) : (
+                        <>
+                          <FiTrash2 className="w-3.5 h-3.5" />
+                          <span className="hidden xl:inline">Eliminar</span>
                         </>
                       )}
                     </button>

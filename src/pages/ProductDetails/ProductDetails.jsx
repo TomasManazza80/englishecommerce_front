@@ -175,13 +175,16 @@ export default function ProductDetails() {
       title: "¡Inscripción agregada al carrito!",
       text: `${product.nombre} ha sido agregado con éxito.`,
       icon: "success",
-      background: "#1e192b",
+      background: "#151023",
       color: "#e8def9",
       confirmButtonColor: "#7c3aed",
       confirmButtonText: "Ir al Carrito",
       showCancelButton: true,
       cancelButtonText: "Seguir viendo",
-      cancelButtonColor: "#373246"
+      cancelButtonColor: "#373246",
+      customClass: {
+        popup: "bloom-swal-popup"
+      }
     }).then((result) => {
       if (result.isConfirmed) {
         navigate("/cart");

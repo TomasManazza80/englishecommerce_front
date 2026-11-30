@@ -4,9 +4,13 @@ import Footer from "../../components/Footer/Footer.jsx";
 import { motion, AnimatePresence } from "framer-motion";
 import heroVideo from "../../images/fondo.mp4";
 import { useTypewriter } from "../../hooks/useTypewriter.js";
-import CmsContext from "../../store/CmsContext.jsx";
+import CmsContext, { buildStableImageKey, parseImageConfig } from "../../store/CmsContext.jsx";
 import { jsPDF } from "jspdf";
 import Swal from "sweetalert2";
+
+const HERO_IMG_ALT = "Estudiante practicando inglés conversacional con tablet";
+const HERO_LEGACY_KEY_SEED =
+  "https://lh3.googleusercontent.com/aida-public/AB6AXuD42ldVbsncNQW9kjxvsIb4Y92sOOMG7hp5T7s5Fyd2fUXEEMLWKsd0SmJKMwdXaEueG5mQb46_rDS1bsaLwTwVUZS58k52PlS290hUcFSms9-b2tgNn1pgPpji0FpDbnOlXKYT19CtD7yZjL34kU0e7rs9FyFMAplgimRxUrnzPosVGlstmX-sZZgWaiF2CEf0Df_IXZuSd0EF5-kgVpV758YgN5Lr5MHClPIBL9rhtC_ch68BSlUJDw";
 
 const HERO_TYPEWRITER_PHRASES = [
   "Habla con Fluidez",
@@ -405,8 +409,43 @@ const HOME = () => {
   const [selectedAudience, setSelectedAudience] = useState("all");
   const [activeCategoryTab, setActiveCategoryTab] = useState("all");
   const videoRef = useRef(null);
+  const heroImgRef = useRef(null);
   const navigate = useNavigate();
   const cmsCtx = useContext(CmsContext);
+  const cmsReady = Boolean(cmsCtx?.cmsReady);
+  const heroImgKey = useMemo(
+    () => buildStableImageKey(window.location.pathname || "/", HERO_LEGACY_KEY_SEED, HERO_IMG_ALT),
+    []
+  );
+  const savedHeroImgRaw = useMemo(() => {
+    const allTexts = cmsCtx?.texts;
+    if (!allTexts) return null;
+    if (allTexts[heroImgKey]) return allTexts[heroImgKey];
+    const fallbackKey = Object.keys(allTexts).find((k) =>
+      /^img_.*estudiante_practicando/i.test(k)
+    );
+    return fallbackKey ? allTexts[fallbackKey] : null;
+  }, [cmsCtx?.texts, heroImgKey]);
+  const heroImgConfig = useMemo(() => {
+    if (!cmsReady || !savedHeroImgRaw) return null;
+    const parsed = parseImageConfig(savedHeroImgRaw, "");
+    if (!parsed?.src || parsed.src === HERO_LEGACY_KEY_SEED) return null;
+    return parsed;
+  }, [cmsReady, savedHeroImgRaw]);
+  const heroImgSrc = heroImgConfig?.src || null;
+  const [heroImgLoaded, setHeroImgLoaded] = useState(false);
+
+  useEffect(() => {
+    setHeroImgLoaded(false);
+    if (!heroImgSrc) return;
+    if (heroImgRef.current?.complete && heroImgRef.current?.naturalWidth > 0) {
+      setHeroImgLoaded(true);
+    }
+    const safetyTimer = setTimeout(() => setHeroImgLoaded(true), 10000);
+    return () => clearTimeout(safetyTimer);
+  }, [heroImgSrc]);
+
+  const showHeroLoader = !cmsReady || (Boolean(heroImgSrc) && !heroImgLoaded);
   const heroTypewriterPhrases = useMemo(() => {
     const raw = cmsCtx?.texts?.home_hero_typewriter_phrases;
     if (!raw) return HERO_TYPEWRITER_PHRASES;
@@ -882,6 +921,31 @@ const HOME = () => {
 
   return (
     <div className="w-full min-h-screen bg-[#0c061a] text-white selection:bg-bloom-200 selection:text-bloom-900 font-sans">
+      <AnimatePresence>
+        {showHeroLoader && (
+          <motion.div
+            key="hero-logo-loader"
+            initial={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.35, ease: "easeOut" }}
+            className="fixed inset-0 z-[9999] bg-white flex flex-col items-center justify-center gap-5"
+          >
+            <div className="relative flex items-center justify-center w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-white">
+              <div className="absolute inset-0 rounded-full border-[3px] border-bloom-100 border-t-bloom-600 animate-spin" />
+              <div className="relative z-10 w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-white overflow-hidden flex items-center justify-center p-2">
+                <img
+                  src="/logo-english-bloom.png"
+                  alt="Cargando English Bloom"
+                  className="w-full h-full object-contain animate-pulse"
+                />
+              </div>
+            </div>
+            <span className="text-xs font-bold tracking-[0.25em] uppercase text-bloom-700">
+              Cargando...
+            </span>
+          </motion.div>
+        )}
+      </AnimatePresence>
       <main className="w-full bg-[#0c061a]">
 
         {/* BEGIN: HeroSection with Background Video and Rich Gradient */}
@@ -968,12 +1032,45 @@ const HOME = () => {
                 animate={{ opacity: 1, scale: 1 }}
                 transition={{ duration: 0.9, delay: 0.2, ease: "easeOut" }}
               >
-                <div className="relative w-full max-w-lg lg:max-w-xl ml-auto overflow-hidden rounded-2xl sm:rounded-[2rem] shadow-[0_25px_60px_-15px_rgba(0,0,0,0.65)] group">
-                  <img
-                    alt="Estudiante practicando inglés conversacional con tablet"
-                    className="w-full h-52 sm:h-80 md:h-[440px] lg:h-[500px] object-cover object-center transform group-hover:scale-[1.03] transition-transform duration-700"
-                    src="https://lh3.googleusercontent.com/aida-public/AB6AXuD42ldVbsncNQW9kjxvsIb4Y92sOOMG7hp5T7s5Fyd2fUXEEMLWKsd0SmJKMwdXaEueG5mQb46_rDS1bsaLwTwVUZS58k52PlS290hUcFSms9-b2tgNn1pgPpji0FpDbnOlXKYT19CtD7yZjL34kU0e7rs9FyFMAplgimRxUrnzPosVGlstmX-sZZgWaiF2CEf0Df_IXZuSd0EF5-kgVpV758YgN5Lr5MHClPIBL9rhtC_ch68BSlUJDw"
-                  />
+                <div className="relative w-full max-w-lg lg:max-w-xl ml-auto overflow-hidden rounded-2xl sm:rounded-[2rem] shadow-[0_25px_60px_-15px_rgba(0,0,0,0.65)] group bg-[#160c2b]/80 border border-white/10">
+                  {heroImgSrc ? (
+                    <img
+                      ref={heroImgRef}
+                      alt={HERO_IMG_ALT}
+                      data-cms-img-key={heroImgKey}
+                      data-cms-original-src={HERO_LEGACY_KEY_SEED}
+                      onLoad={() => setHeroImgLoaded(true)}
+                      onError={() => setHeroImgLoaded(true)}
+                      className="w-full h-52 sm:h-80 md:h-[440px] lg:h-[500px] object-cover object-center transform group-hover:scale-[1.03] transition-transform duration-700"
+                      style={{
+                        objectFit: heroImgConfig?.fit || "cover",
+                        objectPosition: `${heroImgConfig?.posX ?? 50}% ${heroImgConfig?.posY ?? 50}%`,
+                        transformOrigin: `${heroImgConfig?.posX ?? 50}% ${heroImgConfig?.posY ?? 50}%`,
+                        transform:
+                          heroImgConfig && Number(heroImgConfig.scale ?? 100) !== 100
+                            ? `scale(${Number(heroImgConfig.scale) / 100})`
+                            : undefined
+                      }}
+                      src={heroImgSrc}
+                    />
+                  ) : (
+                    <div className="w-full h-52 sm:h-80 md:h-[440px] lg:h-[500px] bg-gradient-to-br from-[#1b0f36] via-[#140a29] to-[#26124a] relative flex items-center justify-center">
+                      {cmsCtx?.editMode && (
+                        <>
+                          <img
+                            alt={HERO_IMG_ALT}
+                            data-cms-img-key={heroImgKey}
+                            data-cms-original-src={HERO_LEGACY_KEY_SEED}
+                            src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+                            className="absolute inset-0 w-full h-full object-cover cursor-pointer"
+                          />
+                          <span className="pointer-events-none text-xs font-semibold text-white/75 px-4 py-2 rounded-full bg-white/10 border border-white/20">
+                            Haz clic aquí para subir foto en Editor Visual
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  )}
                   {/* Subtle seamless bottom vignette */}
                   <div className="absolute inset-0 bg-gradient-to-t from-[#090414]/65 via-transparent to-transparent pointer-events-none"></div>
 

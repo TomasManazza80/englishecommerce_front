@@ -24,7 +24,7 @@ export const buildStableTextKey = (pathname, tagName, originalText) => {
 };
 
 // Genera una clave determinística para cada imagen editable de sección
-const buildStableImageKey = (pathname, originalSrc, altText) => {
+export const buildStableImageKey = (pathname, originalSrc, altText) => {
   const cleanPath = (pathname || "home").replace(/[^a-zA-Z0-9]/g, "_") || "home";
   const cleanAlt = String(altText || "img")
     .trim()
@@ -49,7 +49,7 @@ const isEditableSectionImageNode = (img) => {
   return true;
 };
 
-const parseImageConfig = (rawVal, fallbackSrc = "") => {
+export const parseImageConfig = (rawVal, fallbackSrc = "") => {
   if (!rawVal) {
     return { src: fallbackSrc, fit: "cover", posX: 50, posY: 50, scale: 100 };
   }
@@ -194,6 +194,7 @@ const isEditableSectionTextNode = (el) => {
 
 export const CmsProvider = ({ children }) => {
   const [texts, setTexts] = useState({});
+  const [cmsReady, setCmsReady] = useState(false);
   const [editMode, setEditMode] = useState(() => {
     const urlParams = new URLSearchParams(window.location.search);
     return urlParams.get("editMode") === "true";
@@ -221,6 +222,8 @@ export const CmsProvider = ({ children }) => {
       }
     } catch (error) {
       console.error("Error fetching CMS texts:", error);
+    } finally {
+      setCmsReady(true);
     }
   }, []);
 
@@ -843,7 +846,7 @@ export const CmsProvider = ({ children }) => {
   };
 
   return (
-    <CmsContext.Provider value={{ texts, editMode, updateTextLocal, saveTextToBackend }}>
+    <CmsContext.Provider value={{ texts, cmsReady, editMode, updateTextLocal, saveTextToBackend }}>
       {children}
       {editMode && typewriterEditorState && (
         <div

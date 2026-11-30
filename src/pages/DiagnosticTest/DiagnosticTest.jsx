@@ -344,13 +344,16 @@ export default function DiagnosticTest() {
       title: "¡Curso agregado al carrito!",
       text: `${course.nombre} ya está listo para tu inscripción.`,
       icon: "success",
-      background: "#1e192b",
+      background: "#151023",
       color: "#e8def9",
       confirmButtonColor: "#7c3aed",
       confirmButtonText: "Ir al Carrito",
       showCancelButton: true,
       cancelButtonText: "Seguir viendo resultados",
       cancelButtonColor: "#373246",
+      customClass: {
+        popup: "bloom-swal-popup"
+      },
     }).then((res) => {
       if (res.isConfirmed) navigate("/cart");
     });

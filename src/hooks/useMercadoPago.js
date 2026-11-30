@@ -24,7 +24,7 @@ export const useMercadoPago = () => {
       const response = await axios.post(`${API_URL}/api/create-preference`, checkoutData);
       const { id, preferenceId, init_point, sandbox_init_point, payment_url } = response.data;
 
-      const targetUrl = init_point || payment_url || sandbox_init_point;
+      const targetUrl = payment_url || init_point || sandbox_init_point;
 
       if (!targetUrl) {
         throw new Error('No se recibió la URL de pago de Mercado Pago.');

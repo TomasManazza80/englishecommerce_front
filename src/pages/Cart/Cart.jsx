@@ -61,6 +61,17 @@ function Cart() {
   const [shippingRates, setShippingRates] = useState({ retiroEnLocal: 0, santaFeCapital: 0, alrededores: 0, restoDelPais: 0 });
 
   useEffect(() => {
+    if (showForm || paymentSuccess) {
+      document.body.style.overflow = "hidden";
+    } else {
+      document.body.style.overflow = "";
+    }
+    return () => {
+      document.body.style.overflow = "";
+    };
+  }, [showForm, paymentSuccess]);
+
+  useEffect(() => {
     const fetchConfigs = async () => {
       try {
         const [gastosRes, shipRes, configRes, productsRes] = await Promise.all([
@@ -276,7 +287,8 @@ function Cart() {
         password: password
       });
 
-      const redirectUrl = response.data.init_point || response.data.payment_url;
+      const redirectUrl =
+        response.data.payment_url || response.data.init_point || response.data.sandbox_init_point;
       if (!redirectUrl) {
         throw new Error("No se obtuvo la URL de pago de Mercado Pago");
       }
@@ -299,8 +311,13 @@ function Cart() {
 
     } catch (err) {
       console.error(err);
-      setError("Error al procesar el pago.");
-      showNotification("Error al procesar el pago.", "error");
+      const msg =
+        err.response?.data?.details ||
+        err.response?.data?.error ||
+        err.message ||
+        "Error al procesar el pago.";
+      setError(msg);
+      showNotification(msg, "error");
       setIsProcessing(false);
     }
   };
@@ -632,13 +649,15 @@ function Cart() {
       <AnimatePresence>
         {showForm && !paymentSuccess && (
           <motion.div
+            data-lenis-prevent
             className="fixed inset-0 flex items-center justify-center bg-black/75 backdrop-blur-md z-[200] p-4"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
           >
             <motion.div
-              className="bg-[#18112b]/95 backdrop-blur-2xl p-4 sm:p-8 rounded-3xl sm:rounded-[2.5rem] max-w-lg w-[95vw] sm:w-full max-h-[90vh] overflow-y-auto relative border border-white/15 shadow-[0_25px_70px_rgba(0,0,0,0.85),0_0_40px_rgba(155,89,182,0.25)] text-on-surface"
+              data-lenis-prevent
+              className="bg-[#18112b]/95 backdrop-blur-2xl rounded-3xl sm:rounded-[2.5rem] max-w-lg w-[95vw] sm:w-full max-h-[85vh] overflow-hidden flex flex-col relative border border-white/15 shadow-[0_25px_70px_rgba(0,0,0,0.85),0_0_40px_rgba(155,89,182,0.25)] text-on-surface"
               initial={{ opacity: 0, scale: 0.95, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 20 }}
@@ -646,7 +665,11 @@ function Cart() {
               {/* Resplandor decorativo interno del modal */}
               <div className="absolute top-0 left-1/2 -translate-x-1/2 w-72 h-32 bg-primary-container/25 blur-[70px] pointer-events-none rounded-full" />
 
-              <div className="relative z-10">
+              <div
+                data-lenis-prevent
+                onWheel={(e) => e.stopPropagation()}
+                className="relative z-10 flex-1 min-h-0 overflow-y-auto overscroll-contain cart-modal-scroll p-5 sm:p-8 mr-1.5 my-1.5"
+              >
                 <div className="flex justify-between items-start mb-4 sm:mb-5">
                   <div>
                     <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-300 text-[10px] font-bold tracking-widest uppercase mb-1.5">

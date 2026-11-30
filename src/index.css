@@ -598,6 +598,74 @@ html.lenis, html.lenis body {
 .swal2-container .swal2-actions button.swal2-styled.swal2-cancel {
   background-color: var(--swal2-cancel-button-background-color, #6e7881);
 }
+
+/* SweetAlert2: Estilo coherente con English Bloom Home */
+.swal2-container .swal2-popup.bloom-swal-popup {
+  font-family: "Plus Jakarta Sans", sans-serif;
+  background: linear-gradient(155deg, rgba(30, 25, 43, 0.97) 0%, rgba(18, 12, 34, 0.98) 100%) !important;
+  color: #e8def9 !important;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 1.75rem !important;
+  padding: 2rem 1.75rem !important;
+  backdrop-filter: blur(20px);
+  box-shadow: 0 25px 70px rgba(0, 0, 0, 0.8), 0 0 42px rgba(124, 58, 237, 0.25) !important;
+}
+.swal2-container .swal2-popup.bloom-swal-popup .swal2-title {
+  font-family: "Plus Jakarta Sans", sans-serif;
+  font-weight: 800;
+  font-size: 1.5rem;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: #ffffff;
+}
+.swal2-container .swal2-popup.bloom-swal-popup .swal2-html-container {
+  font-family: "Plus Jakarta Sans", sans-serif;
+  color: #ccc3d8;
+  font-size: 0.925rem;
+  line-height: 1.6;
+}
+.swal2-container .swal2-popup.bloom-swal-popup .swal2-actions {
+  gap: 0.5rem;
+  margin-top: 1.5rem;
+}
+.swal2-container .swal2-popup.bloom-swal-popup .swal2-actions button.swal2-styled.swal2-confirm {
+  background: linear-gradient(90deg, #7c3aed 0%, #62259b 100%) !important;
+  color: #ffffff !important;
+  border-radius: 9999px !important;
+  padding: 0.75rem 1.65rem !important;
+  font-weight: 700 !important;
+  font-size: 0.875rem !important;
+  border: 1px solid rgba(210, 187, 255, 0.25) !important;
+  box-shadow: 0 0 24px rgba(124, 58, 237, 0.45) !important;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+.swal2-container .swal2-popup.bloom-swal-popup .swal2-actions button.swal2-styled.swal2-confirm:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 0 32px rgba(124, 58, 237, 0.65) !important;
+}
+.swal2-container .swal2-popup.bloom-swal-popup .swal2-actions button.swal2-styled.swal2-cancel {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #e8def9 !important;
+  border-radius: 9999px !important;
+  padding: 0.75rem 1.5rem !important;
+  font-weight: 600 !important;
+  font-size: 0.875rem !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  transition: background-color 0.2s ease;
+}
+.swal2-container .swal2-popup.bloom-swal-popup .swal2-actions button.swal2-styled.swal2-cancel:hover {
+  background: rgba(255, 255, 255, 0.15) !important;
+}
+.swal2-container .swal2-popup.bloom-swal-popup .swal2-icon.swal2-success {
+  border-color: rgba(123, 208, 255, 0.35);
+  color: #7bd0ff;
+}
+.swal2-container .swal2-popup.bloom-swal-popup .swal2-icon.swal2-success [class^="swal2-success-line"] {
+  background-color: #7bd0ff;
+}
+.swal2-container .swal2-popup.bloom-swal-popup .swal2-icon.swal2-success .swal2-success-ring {
+  border-color: rgba(124, 58, 237, 0.4);
+}
 /* Destellos animados de fondo (Home) */
 @keyframes blob-wander-a {
   0%   { transform: translate(0, 0) scale(1); }
@@ -647,4 +715,24 @@ section:nth-of-type(2n) .blob-wander-d { animation-duration: 5s; animation-delay
 section:nth-of-type(3n) .blob-wander-c, section:nth-of-type(3n) .blob-wander-d { animation-direction: reverse; }
 @media (prefers-reduced-motion: reduce) {
   .blob-wander-c, .blob-wander-d { animation: none; }
+}
+
+/* Scrollbar sutil integrado dentro de modales oscuros */
+.cart-modal-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(168, 85, 247, 0.45) transparent;
+}
+.cart-modal-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.cart-modal-scroll::-webkit-scrollbar-track {
+  background: transparent;
+  margin-block: 12px;
+}
+.cart-modal-scroll::-webkit-scrollbar-thumb {
+  background: rgba(168, 85, 247, 0.45);
+  border-radius: 9999px;
+}
+.cart-modal-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(192, 132, 252, 0.7);
 }
