@@ -1,8 +1,23 @@
 import { useState } from 'react';
 import axios from 'axios';
 import Swal from 'sweetalert2';
+import { jwtDecode } from 'jwt-decode';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3000';
+
+const getValidSessionToken = () => {
+  const token = localStorage.getItem('token');
+  if (!token) return null;
+  try {
+    const decoded = jwtDecode(token);
+    if (!decoded?.email || (decoded?.exp && decoded.exp * 1000 <= Date.now())) {
+      return null;
+    }
+    return { token, email: String(decoded.email).trim().toLowerCase() };
+  } catch {
+    return null;
+  }
+};
 
 /**
  * Hook personalizado para manejar la integración con Mercado Pago Checkout Pro (SDK v2)
@@ -16,12 +31,47 @@ export const useMercadoPago = () => {
    * @param {Object} checkoutData - Datos de la orden ({ items, shippingCost, cellphone, name, address, etc. })
    */
   const handlePayment = async (checkoutData) => {
+    const session = getValidSessionToken();
+    if (!session) {
+      const msg = 'Debes crear una cuenta o iniciar sesión antes de realizar el pago.';
+      setError(msg);
+      const result = await Swal.fire({
+        icon: 'info',
+        title: 'Cuenta requerida para pagar',
+        text: 'Primero creá tu usuario o iniciá sesión así podemos asignarte el curso correctamente.',
+        showCancelButton: true,
+        confirmButtonText: 'Crear cuenta',
+        cancelButtonText: 'Iniciar sesión',
+        confirmButtonColor: '#7c3aed',
+        cancelButtonColor: '#4b5563',
+        background: '#1f2937',
+        color: '#f9fafb'
+      });
+      if (result.isConfirmed) {
+        window.location.href = '/signup?redirect=/cart';
+      } else if (result.dismiss === Swal.DismissReason.cancel) {
+        window.location.href = '/login?redirect=/cart';
+      }
+      return;
+    }
+
     setLoading(true);
     setError(null);
 
     try {
-      // Petición al endpoint canónico de creación de preferencia
-      const response = await axios.post(`${API_URL}/api/create-preference`, checkoutData);
+      // Petición al endpoint canónico de creación de preferencia con sesión autenticada
+      const response = await axios.post(
+        `${API_URL}/api/create-preference`,
+        {
+          ...checkoutData,
+          userEmail: session.email
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${session.token}`
+          }
+        }
+      );
       const { id, preferenceId, init_point, sandbox_init_point, payment_url } = response.data;
 
       const targetUrl = payment_url || init_point || sandbox_init_point;

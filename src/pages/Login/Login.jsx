@@ -1,6 +1,6 @@
 import { useContext, useEffect } from "react";
 import { Formik, Form, Field, ErrorMessage } from "formik";
-import { NavLink, useNavigate } from "react-router-dom";
+import { NavLink, useNavigate, useLocation } from "react-router-dom";
 import axios from "axios";
 import * as Yup from "yup";
 import authContext from "../../store/store";
@@ -12,7 +12,10 @@ const API_URL = import.meta.env.VITE_API_URL;
 
 function Login() {
   const navigate = useNavigate();
+  const location = useLocation();
   const authCtx = useContext(authContext);
+  const redirectParam = new URLSearchParams(location.search).get("redirect") || location.state?.from || "";
+  const safeRedirect = redirectParam.startsWith("/") ? redirectParam : "";
 
   const initialValues = {
     email: "",
@@ -29,14 +32,14 @@ function Login() {
   const onSubmit = async (values, { setSubmitting, setStatus }) => {
     try {
       const data = {
-        email: values.email,
+        email: values.email.trim().toLowerCase(),
         password: values.password,
       };
 
       const response = await axios.post(`${API_URL}/login`, data);
-      authCtx.setToken(response.data.token);
       localStorage.setItem("token", response.data.token);
-      navigate("/");
+      authCtx.setToken(response.data.token);
+      navigate(safeRedirect || "/");
     } catch (error) {
       setStatus({
         error: error.response?.data?.message || "Invalid credentials. Please try again.",
@@ -50,9 +53,9 @@ function Login() {
     const token = localStorage.getItem("token");
     authCtx.setToken(token);
     if (token) {
-      navigate("/admin");
+      navigate(safeRedirect || "/");
     }
-  }, [authCtx, navigate]);
+  }, [authCtx, navigate, safeRedirect]);
 
   return (
     <div className="min-h-screen bg-[#f8f3f6] flex items-center justify-center p-6 text-[#1d1d1d] font-sans selection:bg-[#9b59b6] selection:text-white pt-24">
@@ -194,7 +197,7 @@ function Login() {
             <p className="text-sm text-gray-600 font-medium">
               Don't have an account?{" "}
               <NavLink
-                to="/signup"
+                to={safeRedirect ? `/signup?redirect=${encodeURIComponent(safeRedirect)}` : "/signup"}
                 className="font-bold text-[#9b59b6] hover:text-[#8e44ad] transition-colors ml-1"
               >
                 Sign up

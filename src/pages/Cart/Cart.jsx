@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useContext, useRef } from "react";
 import { useSelector, useDispatch } from "react-redux";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
+import { faWhatsapp } from "@fortawesome/free-brands-svg-icons";
 import {
   faPlus,
   faMinus,
@@ -12,12 +13,15 @@ import {
   faLock,
   faCreditCard,
   faGraduationCap,
-  faBolt
+  faBolt,
+  faUserPlus,
+  faSignInAlt
 } from "@fortawesome/free-solid-svg-icons";
-import { NavLink } from "react-router-dom";
+import { NavLink, useNavigate, useLocation } from "react-router-dom";
 import axios from "axios";
 import { motion, AnimatePresence } from "framer-motion";
 import { jwtDecode } from "jwt-decode";
+import authContext from "../../store/store";
 import { Add_to_cart, Remove_from_cart, Update_cart, Clear_cart } from "../../store/redux/cart/CartActionType";
 
 const cartActions = {
@@ -28,6 +32,17 @@ const cartActions = {
 };
 
 const API_URL = import.meta.env.VITE_API_URL;
+const CONTACT_WHATSAPP_NUMBER = "5493425466816";
+
+const buildPurchasedWhatsAppUrl = ({ coursesText, studentEmail, code }) => {
+  const parts = [
+    `¡Hola! Ya compré mi curso en English Bloom${coursesText ? ` (${coursesText})` : ""}.`
+  ];
+  if (studentEmail) parts.push(`Mi correo de cuenta es: ${studentEmail}.`);
+  if (code) parts.push(`Código de verificación: ${code}.`);
+  parts.push("Te aviso por acá para que me habiliten el acceso. ¡Muchas gracias!");
+  return `https://wa.me/${CONTACT_WHATSAPP_NUMBER}?text=${encodeURIComponent(parts.join(" "))}`;
+};
 
 const slideUp = { hidden: { opacity: 0, y: 20 }, visible: { opacity: 1, y: 0, transition: { duration: 0.4, ease: "easeOut" } } };
 const itemAnimation = { hidden: { opacity: 0, y: 15 }, visible: { opacity: 1, y: 0, transition: { duration: 0.3 } } };
@@ -35,14 +50,13 @@ const itemAnimation = { hidden: { opacity: 0, y: 15 }, visible: { opacity: 1, y:
 function Cart() {
   const cart = useSelector((state) => state.cart);
   const dispatch = useDispatch();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const authCtx = useContext(authContext);
 
   const [name, setName] = useState("");
   const [cellphone, setCellphone] = useState("");
   const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
-  const [emailExists, setEmailExists] = useState(null);
-  const [checkingEmail, setCheckingEmail] = useState(false);
   const [address, setAddress] = useState("");
   const [city, setCity] = useState("");
   const [province, setProvince] = useState("");
@@ -52,13 +66,77 @@ function Cart() {
   const [shippingCost, setShippingCost] = useState(0);
   const [isProcessing, setIsProcessing] = useState(false);
   const [paymentSuccess, setPaymentSuccess] = useState(false);
+  const [returnedApproved, setReturnedApproved] = useState(false);
   const [assignedVerificationCode, setAssignedVerificationCode] = useState(null);
+  const [purchasedCoursesText, setPurchasedCoursesText] = useState("");
+  const [mpRedirectUrl, setMpRedirectUrl] = useState("");
   const [error, setError] = useState("");
+  const redirectTimerRef = useRef(null);
   const [notification, setNotification] = useState({ show: false, message: "", type: "" });
   const [mpFee, setMpFee] = useState(0);
   const [wholesaleConfig, setWholesaleConfig] = useState(null);
   const [allProducts, setAllProducts] = useState([]);
   const [shippingRates, setShippingRates] = useState({ retiroEnLocal: 0, santaFeCapital: 0, alrededores: 0, restoDelPais: 0 });
+
+  const authSession = useMemo(() => {
+    const rawToken = authCtx?.token || localStorage.getItem("token");
+    if (!rawToken) return { isAuthenticated: false, token: null, email: "", name: "" };
+    try {
+      const decoded = jwtDecode(rawToken);
+      const isExpired = decoded?.exp && decoded.exp * 1000 <= Date.now();
+      if (isExpired || !decoded?.email) {
+        return { isAuthenticated: false, token: null, email: "", name: "" };
+      }
+      return {
+        isAuthenticated: true,
+        token: rawToken,
+        email: String(decoded.email).trim().toLowerCase(),
+        name: decoded.name || ""
+      };
+    } catch {
+      return { isAuthenticated: false, token: null, email: "", name: "" };
+    }
+  }, [authCtx?.token]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const mpStatus = (params.get("status") || params.get("collection_status") || "").toLowerCase();
+    if (mpStatus === "approved") {
+      setReturnedApproved(true);
+      const savedCode = localStorage.getItem("bloom_verification_code");
+      const savedCourses = localStorage.getItem("bloom_last_purchased_courses");
+      if (savedCode) setAssignedVerificationCode((prev) => prev || savedCode);
+      if (savedCourses) setPurchasedCoursesText((prev) => prev || savedCourses);
+      dispatch(cartActions.clear());
+    }
+  }, [location.search, dispatch]);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleClosePaymentSuccess = () => {
+    if (redirectTimerRef.current) {
+      clearTimeout(redirectTimerRef.current);
+      redirectTimerRef.current = null;
+    }
+    setPaymentSuccess(false);
+    setShowForm(false);
+    setIsProcessing(false);
+  };
+
+  useEffect(() => {
+    if (!paymentSuccess) return;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") handleClosePaymentSuccess();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [paymentSuccess]);
 
   useEffect(() => {
     if (showForm || paymentSuccess) {
@@ -103,41 +181,21 @@ function Cart() {
   }, []);
 
   useEffect(() => {
-    const token = localStorage.getItem("token");
-    if (token) {
-      try {
-        const decoded = jwtDecode(token);
-        if (decoded?.email) {
-          setEmail(decoded.email);
-          setEmailExists(true);
+    if (!authSession.isAuthenticated) return;
+    setEmail(authSession.email);
+    if (authSession.name) setName((prev) => prev || authSession.name);
+    axios
+      .get(`${API_URL}/check-email/${encodeURIComponent(authSession.email)}`)
+      .then((res) => {
+        if (res.data?.exists) {
+          if (res.data.name) setName((prev) => prev || res.data.name);
+          if (res.data.number && res.data.number !== "N/A") {
+            setCellphone((prev) => prev || String(res.data.number).replace(/\D/g, "").slice(0, 10));
+          }
         }
-        if (decoded?.name) setName((prev) => prev || decoded.name);
-      } catch (err) {
-        console.error("Error decoding token in Cart:", err);
-      }
-    }
-  }, []);
-
-  const checkEmail = async (emailToCheck) => {
-    const clean = (emailToCheck || email || "").trim().toLowerCase();
-    if (!clean || !clean.includes("@") || !clean.includes(".")) {
-      setEmailExists(null);
-      return;
-    }
-    setCheckingEmail(true);
-    try {
-      const res = await axios.get(`${API_URL}/check-email/${encodeURIComponent(clean)}`);
-      setEmailExists(Boolean(res.data.exists));
-      if (res.data.exists) {
-        if (res.data.name && !name) setName(res.data.name);
-        if (res.data.number && !cellphone) setCellphone(res.data.number);
-      }
-    } catch (err) {
-      console.warn("Error comprobando email:", err);
-    } finally {
-      setCheckingEmail(false);
-    }
-  };
+      })
+      .catch(() => {});
+  }, [authSession.isAuthenticated, authSession.email, authSession.name]);
 
   const showNotification = (message, type = "info") => {
     setNotification({ show: true, message, type });
@@ -218,17 +276,25 @@ function Cart() {
     }
   };
 
+  const handleOpenCheckout = () => {
+    if (!authSession.isAuthenticated) {
+      showNotification("Primero debes crear una cuenta o iniciar sesión para pagar y asignar tu curso.", "warning");
+      return;
+    }
+    setError("");
+    setShowForm(true);
+  };
+
   const handleFormSubmit = async (e) => {
     e.preventDefault();
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes("@")) {
-      return showNotification("Ingrese un correo electrónico válido.", "warning");
+    if (!authSession.isAuthenticated || !authSession.token) {
+      setShowForm(false);
+      return showNotification("Debes iniciar sesión con tu cuenta antes de realizar el pago.", "warning");
     }
 
-    if (emailExists === false) {
-      if (!password || password.length < 6) {
-        return showNotification("Ingrese una contraseña de al menos 6 caracteres para crear su cuenta.", "warning");
-      }
+    const cleanEmail = (authSession.email || email).trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes("@")) {
+      return showNotification("No se detectó un correo electrónico válido en tu sesión.", "warning");
     }
 
     if (!name) return showNotification("Ingrese su nombre y apellido.", "warning");
@@ -239,8 +305,13 @@ function Cart() {
   };
 
   const createPayment = async () => {
+    if (!authSession.isAuthenticated || !authSession.token) {
+      setShowForm(false);
+      return showNotification("Debes crear una cuenta e iniciar sesión antes de pagar.", "warning");
+    }
+
     setIsProcessing(true);
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanEmail = authSession.email || email.trim().toLowerCase();
 
     try {
       await axios.post(`${API_URL}/ecommerce/pedidos`, {
@@ -265,32 +336,48 @@ function Cart() {
         userEmail: cleanEmail
       }).catch(err => console.warn("[ORDER_DISPATCH_NOTICE]:", err?.response?.data || err.message));
 
-      const response = await axios.post(`${API_URL}/api/create-preference`, {
-        items: effectiveCart.map(item => ({
-          id: item.id || item.ProductId || item._id,
-          title: item.title || item.nombre,
-          unit_price: item.effectivePrice,
-          quantity: item.quantity,
-          color: item.color,
-          storage: item.storage,
-          origenDeVenta: item.origenDeVenta || 'ecommerce'
-        })),
-        shippingCost: shippingCost,
-        cellphone: cellphone,
-        name: name,
-        address: address,
-        city: city,
-        province: province,
-        postalCode: postalCode,
-        shippingOption: shippingOption,
-        userEmail: cleanEmail,
-        password: password
-      });
+      const response = await axios.post(
+        `${API_URL}/api/create-preference`,
+        {
+          items: effectiveCart.map(item => ({
+            id: item.id || item.ProductId || item._id,
+            title: item.title || item.nombre,
+            unit_price: item.effectivePrice,
+            quantity: item.quantity,
+            color: item.color,
+            storage: item.storage,
+            origenDeVenta: item.origenDeVenta || 'ecommerce'
+          })),
+          shippingCost: shippingCost,
+          cellphone: cellphone,
+          name: name,
+          address: address,
+          city: city,
+          province: province,
+          postalCode: postalCode,
+          shippingOption: shippingOption,
+          userEmail: cleanEmail
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${authSession.token}`
+          }
+        }
+      );
 
       const redirectUrl =
         response.data.payment_url || response.data.init_point || response.data.sandbox_init_point;
       if (!redirectUrl) {
         throw new Error("No se obtuvo la URL de pago de Mercado Pago");
+      }
+
+      const coursesSummary = effectiveCart
+        .map((item) => item.title || item.nombre)
+        .filter(Boolean)
+        .join(", ");
+      setPurchasedCoursesText(coursesSummary);
+      if (coursesSummary) {
+        localStorage.setItem("bloom_last_purchased_courses", coursesSummary);
       }
 
       if (response.data.verificationCode) {
@@ -299,18 +386,23 @@ function Cart() {
         localStorage.setItem("bloom_student_email", cleanEmail);
       }
 
-      if (response.data.userToken) {
-        localStorage.setItem("token", response.data.userToken);
-      }
-
+      setMpRedirectUrl(redirectUrl);
       setPaymentSuccess(true);
-      setTimeout(() => {
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current);
+      }
+      redirectTimerRef.current = setTimeout(() => {
         dispatch(cartActions.clear());
         window.location.href = redirectUrl;
-      }, 1800);
+      }, 3000);
 
     } catch (err) {
       console.error(err);
+      if (err.response?.status === 401 || err.response?.data?.code === "ACCOUNT_REQUIRED") {
+        localStorage.removeItem("token");
+        authCtx?.setToken?.(null);
+        setShowForm(false);
+      }
       const msg =
         err.response?.data?.details ||
         err.response?.data?.error ||
@@ -411,6 +503,56 @@ function Cart() {
             </div>
           </div>
         </div>
+
+        {returnedApproved && (
+          <motion.div
+            initial={{ opacity: 0, y: -10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="mb-8 p-5 rounded-3xl bg-emerald-500/10 border border-emerald-400/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 relative"
+          >
+            <div className="flex items-start gap-3 pr-8 sm:pr-0">
+              <FontAwesomeIcon icon={faCheckCircle} className="text-emerald-400 text-xl mt-0.5 shrink-0" />
+              <div>
+                <h3 className="text-sm font-extrabold text-emerald-200 uppercase tracking-wider">
+                  ¡Pago aprobado en Mercado Pago!
+                </h3>
+                <p className="text-xs text-emerald-100/80 mt-0.5 leading-relaxed">
+                  Tu compra quedó asociada a tu cuenta. Podés avisarnos por WhatsApp para agilizar la activación o ir directo a tus cursos.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <a
+                href={buildPurchasedWhatsAppUrl({
+                  coursesText: purchasedCoursesText || localStorage.getItem("bloom_last_purchased_courses") || "",
+                  studentEmail: authSession.email || localStorage.getItem("bloom_student_email") || email,
+                  code: assignedVerificationCode || localStorage.getItem("bloom_verification_code") || ""
+                })}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="shrink-0 inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-bold bg-[#25D366] hover:bg-[#20bd5a] text-slate-950 transition-colors"
+              >
+                <FontAwesomeIcon icon={faWhatsapp} className="text-sm" />
+                <span>Avisar compra por WhatsApp</span>
+              </a>
+              <NavLink
+                to="/mis-cursos"
+                className="shrink-0 inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition-colors"
+              >
+                <FontAwesomeIcon icon={faGraduationCap} />
+                <span>Ir a Mis Cursos</span>
+              </NavLink>
+              <button
+                type="button"
+                onClick={() => setReturnedApproved(false)}
+                aria-label="Cerrar aviso"
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-emerald-100 transition-colors"
+              >
+                ✕
+              </button>
+            </div>
+          </motion.div>
+        )}
 
         {cart.length === 0 ? (
           /* Estado Vacío con Estilo Glass Apple */
@@ -604,14 +746,51 @@ function Cart() {
                     </div>
                   </div>
 
-                  {/* Botón Principal de Pago */}
-                  <button
-                    onClick={() => setShowForm(true)}
-                    className="w-full py-4 rounded-full font-bold text-sm tracking-wide text-white bg-gradient-to-r from-bloom-600 via-purple-600 to-bloom-700 hover:from-bloom-500 hover:to-purple-500 shadow-[0_0_25px_rgba(155,89,182,0.45)] hover:shadow-[0_0_35px_rgba(155,89,182,0.65)] transition-all transform active:scale-95 flex items-center justify-center gap-2.5 group"
-                  >
-                    <FontAwesomeIcon icon={faLock} className="text-xs group-hover:scale-110 transition-transform" />
-                    <span>CONTINUAR AL PAGO SEGURO</span>
-                  </button>
+                  {/* Botón Principal de Pago / Requisito de Cuenta */}
+                  {authSession.isAuthenticated ? (
+                    <div className="space-y-3">
+                      <div className="px-3.5 py-2.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-[11px] text-emerald-200 flex items-center gap-2">
+                        <FontAwesomeIcon icon={faCheckCircle} className="text-emerald-400 shrink-0" />
+                        <span className="truncate">
+                          Comprando como <strong>{authSession.email}</strong>
+                        </span>
+                      </div>
+                      <button
+                        onClick={handleOpenCheckout}
+                        className="w-full py-4 rounded-full font-bold text-sm tracking-wide text-white bg-gradient-to-r from-bloom-600 via-purple-600 to-bloom-700 hover:from-bloom-500 hover:to-purple-500 shadow-[0_0_25px_rgba(155,89,182,0.45)] hover:shadow-[0_0_35px_rgba(155,89,182,0.65)] transition-all transform active:scale-95 flex items-center justify-center gap-2.5 group"
+                      >
+                        <FontAwesomeIcon icon={faLock} className="text-xs group-hover:scale-110 transition-transform" />
+                        <span>CONTINUAR AL PAGO SEGURO</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-400/30 text-left">
+                        <p className="text-xs font-extrabold text-amber-200 uppercase tracking-wider mb-1">
+                          Creá tu cuenta antes de pagar
+                        </p>
+                        <p className="text-[11px] text-amber-100/80 leading-relaxed">
+                          Para poder asignarte correctamente el curso una vez confirmado el pago, primero creá tu usuario o iniciá sesión.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => navigate("/signup?redirect=/cart", { state: { from: "/cart" } })}
+                        className="w-full py-3.5 rounded-full font-bold text-sm tracking-wide text-white bg-gradient-to-r from-bloom-600 via-purple-600 to-bloom-700 hover:from-bloom-500 hover:to-purple-500 shadow-[0_0_25px_rgba(155,89,182,0.45)] transition-all flex items-center justify-center gap-2"
+                      >
+                        <FontAwesomeIcon icon={faUserPlus} className="text-xs" />
+                        <span>CREAR CUENTA PARA PAGAR</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => navigate("/login?redirect=/cart", { state: { from: "/cart" } })}
+                        className="w-full py-3 rounded-full font-semibold text-xs tracking-wide text-white bg-white/5 hover:bg-white/10 border border-white/15 transition-all flex items-center justify-center gap-2"
+                      >
+                        <FontAwesomeIcon icon={faSignInAlt} className="text-xs" />
+                        <span>YA TENGO CUENTA · INICIAR SESIÓN</span>
+                      </button>
+                    </div>
+                  )}
 
                   {/* Sellos de Métodos de Pago y Mercado Pago */}
                   <div className="mt-6 pt-5 border-t border-white/5 text-center">
@@ -709,80 +888,27 @@ function Cart() {
                     </div>
                   </div>
 
-                  {/* Campo de Correo Electrónico con Detección Automática */}
+                  {/* Correo Electrónico de la Cuenta Autenticada */}
                   <div>
                     <div className="flex justify-between items-center mb-1">
                       <label className="block text-[11px] font-bold text-on-surface-variant uppercase tracking-wider">
-                        Correo Electrónico (Email)
+                        Cuenta Registrada (Email)
                       </label>
-                      {checkingEmail && (
-                        <span className="text-[10px] text-purple-300 font-semibold animate-pulse">
-                          Verificando cuenta...
-                        </span>
-                      )}
+                      <span className="text-[10px] text-emerald-400 font-semibold">
+                        ✓ Sesión verificada
+                      </span>
                     </div>
                     <input
                       type="email"
-                      value={email}
-                      onChange={(e) => {
-                        setEmail(e.target.value);
-                        setEmailExists(null);
-                      }}
-                      onBlur={() => checkEmail()}
+                      value={authSession.email || email}
+                      readOnly
                       required
-                      className="w-full px-4 py-2.5 sm:py-3 rounded-xl bg-white/[0.04] border border-white/10 text-sm text-white placeholder-white/30 focus:border-primary focus:bg-white/[0.07] focus:ring-2 focus:ring-primary/20 outline-none transition-all"
-                      placeholder="Ej: tu-email@ejemplo.com"
+                      className="w-full px-4 py-2.5 sm:py-3 rounded-xl bg-white/[0.03] border border-emerald-500/30 text-sm text-white/90 cursor-not-allowed outline-none"
                     />
-
-                    {emailExists === true && (
-                      <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-emerald-400 font-medium">
-                        <span>✓ Cuenta existente detectada. La orden se adjudicará a tu usuario.</span>
-                      </div>
-                    )}
-                    {emailExists === false && (
-                      <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-purple-300 font-medium">
-                        <span>✨ Cuenta nueva: creá una contraseña para ingresar a tus cursos tras el pago.</span>
-                      </div>
-                    )}
+                    <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-emerald-400 font-medium">
+                      <span>✓ El curso se asignará automáticamente a este usuario registrado.</span>
+                    </div>
                   </div>
-
-                  {/* Campo de Contraseña (Solo si el usuario NO está registrado) */}
-                  <AnimatePresence>
-                    {emailExists === false && (
-                      <motion.div
-                        initial={{ opacity: 0, height: 0 }}
-                        animate={{ opacity: 1, height: "auto" }}
-                        exit={{ opacity: 0, height: 0 }}
-                        transition={{ duration: 0.25 }}
-                        className="overflow-hidden"
-                      >
-                        <label className="block text-[11px] font-bold text-on-surface-variant uppercase tracking-wider mb-1">
-                          Crear Contraseña para tu Cuenta
-                        </label>
-                        <div className="relative">
-                          <input
-                            type={showPassword ? "text" : "password"}
-                            value={password}
-                            onChange={(e) => setPassword(e.target.value)}
-                            required
-                            minLength={6}
-                            className="w-full px-4 py-2.5 sm:py-3 pr-16 rounded-xl bg-white/[0.04] border border-purple-500/40 text-sm text-white placeholder-white/30 focus:border-primary focus:bg-white/[0.07] focus:ring-2 focus:ring-primary/20 outline-none transition-all"
-                            placeholder="Mínimo 6 caracteres"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowPassword(!showPassword)}
-                            className="absolute right-3 top-1/2 -translate-y-1/2 px-2 py-1 text-[11px] font-semibold text-purple-300 hover:text-white bg-white/5 hover:bg-white/10 rounded-lg transition-colors"
-                          >
-                            {showPassword ? "Ocultar" : "Mostrar"}
-                          </button>
-                        </div>
-                        <p className="text-[10px] text-neutral-400 mt-1">
-                          Con este email y contraseña ingresarás a tu panel en English Bloom una vez aprobado tu acceso.
-                        </p>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
 
                   <div>
                     <label className="block text-[11px] font-bold text-on-surface-variant uppercase tracking-wider mb-1">
@@ -863,15 +989,28 @@ function Cart() {
       <AnimatePresence>
         {paymentSuccess && (
           <motion.div
+            onClick={handleClosePaymentSuccess}
             className="fixed inset-0 bg-black/80 backdrop-blur-md z-[300] flex items-center justify-center p-6"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
           >
             <motion.div
+              onClick={(e) => e.stopPropagation()}
               className="bg-[#18112b] rounded-3xl p-8 sm:p-10 text-center max-w-sm border border-emerald-500/30 w-full shadow-[0_0_50px_rgba(16,185,129,0.3)] text-on-surface relative overflow-hidden"
               initial={{ scale: 0.9, y: 20 }}
               animate={{ scale: 1, y: 0 }}
+              exit={{ scale: 0.9, y: 20 }}
             >
+              <button
+                type="button"
+                onClick={handleClosePaymentSuccess}
+                aria-label="Cerrar ventana"
+                className="absolute top-4 right-4 w-9 h-9 rounded-full bg-white/5 hover:bg-white/15 flex items-center justify-center text-on-surface-variant hover:text-white border border-white/10 transition-colors cursor-pointer"
+              >
+                ✕
+              </button>
+
               <div className="w-16 h-16 bg-emerald-500/10 border border-emerald-500/30 rounded-full flex items-center justify-center mx-auto mb-5 shadow-[0_0_20px_rgba(16,185,129,0.3)]">
                 <FontAwesomeIcon icon={faCheckCircle} className="text-emerald-400 text-2xl" />
               </div>
@@ -885,7 +1024,39 @@ function Cart() {
               <p className="text-xs text-on-surface-variant mb-4">
                 Redirigiendo a la plataforma oficial de Mercado Pago para concretar tu pago...
               </p>
-              <div className="w-8 h-8 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin mx-auto" />
+              <div className="w-7 h-7 border-2 border-emerald-400 border-t-transparent rounded-full animate-spin mx-auto mb-5" />
+
+              <div className="space-y-2.5 pt-3 border-t border-white/10">
+                {mpRedirectUrl && (
+                  <a
+                    href={mpRedirectUrl}
+                    className="w-full py-2.5 px-4 rounded-full font-bold text-xs tracking-wide text-white bg-gradient-to-r from-[#009EE3] to-purple-600 hover:brightness-110 transition-all flex items-center justify-center gap-2"
+                  >
+                    <FontAwesomeIcon icon={faCreditCard} className="text-xs" />
+                    <span>Ir a Mercado Pago ahora</span>
+                  </a>
+                )}
+                <a
+                  href={buildPurchasedWhatsAppUrl({
+                    coursesText: purchasedCoursesText,
+                    studentEmail: authSession.email || email,
+                    code: assignedVerificationCode
+                  })}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full py-3 px-4 rounded-full font-bold text-xs tracking-wide text-slate-950 bg-[#25D366] hover:bg-[#20bd5a] transition-all flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(37,211,102,0.35)]"
+                >
+                  <FontAwesomeIcon icon={faWhatsapp} className="text-base" />
+                  <span>Avisar por WhatsApp que ya compré</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={handleClosePaymentSuccess}
+                  className="w-full py-2.5 px-4 rounded-full font-semibold text-xs tracking-wide text-on-surface-variant hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 transition-colors cursor-pointer"
+                >
+                  Cerrar
+                </button>
+              </div>
             </motion.div>
           </motion.div>
         )}

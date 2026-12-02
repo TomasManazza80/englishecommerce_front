@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { jwtDecode } from 'jwt-decode';
 import { MercadoPagoButton } from '../../components/Checkout/MercadoPagoButton';
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faShieldAlt, faLock, faGraduationCap, faCheckCircle } from "@fortawesome/free-solid-svg-icons";
@@ -15,6 +16,21 @@ const Checkout = () => {
     cellphone: '',
     userEmail: ''
   });
+
+  useEffect(() => {
+    const token = localStorage.getItem('token');
+    if (!token) return;
+    try {
+      const decoded = jwtDecode(token);
+      if (decoded?.email) {
+        setCustomer((prev) => ({
+          ...prev,
+          userEmail: String(decoded.email).trim().toLowerCase(),
+          name: prev.name || decoded.name || ''
+        }));
+      }
+    } catch (_) {}
+  }, []);
 
   const handleProductChange = (e) => {
     const { name, value } = e.target;
@@ -114,15 +130,15 @@ const Checkout = () => {
 
           <div>
             <label className="block text-xs font-bold text-on-surface-variant uppercase tracking-wider mb-1.5">
-              Correo Electrónico
+              Cuenta Registrada (Email)
             </label>
             <input
               type="email"
               name="userEmail"
               placeholder="tuemail@ejemplo.com"
               value={customer.userEmail}
-              onChange={handleCustomerChange}
-              className="w-full px-4 py-3 rounded-xl bg-white/[0.04] border border-white/10 text-white placeholder-white/30 focus:outline-none focus:border-primary focus:bg-white/[0.07] focus:ring-2 focus:ring-primary/20 transition-all text-sm"
+              readOnly
+              className="w-full px-4 py-3 rounded-xl bg-white/[0.03] border border-emerald-500/30 text-white/90 cursor-not-allowed outline-none text-sm"
             />
           </div>
 
