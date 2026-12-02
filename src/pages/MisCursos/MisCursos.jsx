@@ -15,11 +15,14 @@ import {
   FiClock
 } from "react-icons/fi";
 import {
-  isWordDocument,
   isPdfDocument,
   isImageDocument,
   isOfficeDocument,
-  isPrintableMapFile
+  canViewFile,
+  canDownloadFile,
+  canPrintFile,
+  getFilePermissions,
+  getFilePermissionBadgeMeta
 } from "../../utils/mapPrintPolicy";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
@@ -549,16 +552,24 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
   const [viewerBlackout, setViewerBlackout] = useState(false);
   const [isViewerExpanded, setIsViewerExpanded] = useState(false);
   const [printingFileKey, setPrintingFileKey] = useState(null);
+  const [downloadingFileKey, setDownloadingFileKey] = useState(null);
   const blackoutLockUntilRef = useRef(0);
   const isPrintingMapRef = useRef(false);
   const activePrintCleanupRef = useRef(null);
   const handlePrintMapFileRef = useRef(null);
+  const handleDownloadFileRef = useRef(null);
 
-  const isCurrentFilePrintableMap = Boolean(
+  const isCurrentFileViewerOpen = Boolean(
     selectedCourse &&
       selectedFile &&
-      viewFormat === "embed" &&
-      isPrintableMapFile(selectedFile, selectedCourse)
+      (selectedFile?.fileType?.includes("video") ||
+        (viewFormat === "embed" && selectedFile?.url))
+  );
+  const isCurrentFilePrintable = Boolean(
+    isCurrentFileViewerOpen && canPrintFile(selectedFile, selectedCourse)
+  );
+  const isCurrentFileDownloadable = Boolean(
+    isCurrentFileViewerOpen && canDownloadFile(selectedFile, selectedCourse)
   );
 
   // Resolve scenarios strictly from what the admin configured for this course
@@ -748,11 +759,20 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
       const isDevTools =
         key === "f12" || ((e.ctrlKey || e.metaKey) && e.shiftKey && ["i", "j", "c"].includes(key));
 
-      if (isPrint && isCurrentFilePrintableMap) {
+      if (isPrint && isCurrentFilePrintable) {
         e.preventDefault();
         e.stopPropagation();
         if (e.type === "keydown") {
           handlePrintMapFileRef.current?.(null, selectedFile);
+        }
+        return;
+      }
+
+      if (isSave && isCurrentFileDownloadable) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.type === "keydown") {
+          handleDownloadFileRef.current?.(null, selectedFile);
         }
         return;
       }
@@ -786,7 +806,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
       window.removeEventListener("keyup", handleKeyEvent, true);
       window.removeEventListener("beforeprint", handleBeforePrint);
     };
-  }, [selectedCourse, selectedFile, viewFormat, isCurrentFilePrintableMap]);
+  }, [selectedCourse, selectedFile, viewFormat, isCurrentFilePrintable, isCurrentFileDownloadable]);
 
   useEffect(() => {
     return () => {
@@ -1250,38 +1270,71 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
     resetQuestionMedia(qFeedbacks[`${nextIdx}-0`] || null);
   };
 
-  const isWordFile = (file) => isWordDocument(file);
-
-  const handleDownloadWordFile = async (e, file) => {
+  const handleDownloadFile = async (e, file) => {
     if (e) e.stopPropagation();
-    if (!isWordFile(file) || isPrintableMapFile(file, selectedCourse) || !file?.url) return;
-    try {
-      const response = await fetch(file.url);
-      const blob = await response.blob();
+    if (!canDownloadFile(file, selectedCourse) || !file?.url) return;
+
+    const fileKey = file.url || file.name || "download";
+    if (downloadingFileKey === fileKey) return;
+    setDownloadingFileKey(fileKey);
+
+    const defaultName = file.name || file.nombre || "Material_Curso";
+
+    const triggerBlobDownload = (blob) => {
       const blobUrl = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = blobUrl;
-      const defaultName = file.name || file.nombre || "Material_Word.docx";
-      link.download = /\.(docx?|rtf)$/i.test(defaultName) ? defaultName : `${defaultName}.docx`;
+      link.download = defaultName;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
-    } catch {
+    };
+
+    try {
+      try {
+        const response = await fetch(file.url);
+        if (response.ok) {
+          const blob = await response.blob();
+          triggerBlobDownload(blob);
+          return;
+        }
+      } catch (_) {}
+
+      if (!file.url.startsWith("data:") && !file.url.startsWith("blob:")) {
+        try {
+          const proxyRes = await fetch(
+            `${API_URL}/api/auth/imagekit/print-proxy?url=${encodeURIComponent(file.url)}`,
+            {
+              headers: authCtx.token ? { Authorization: `Bearer ${authCtx.token}` } : {}
+            }
+          );
+          if (proxyRes.ok) {
+            const blob = await proxyRes.blob();
+            triggerBlobDownload(blob);
+            return;
+          }
+        } catch (_) {}
+      }
+
       const link = document.createElement("a");
       link.href = file.url;
-      link.download = file.name || file.nombre || "Material_Word.docx";
+      link.download = defaultName;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+    } finally {
+      setDownloadingFileKey(null);
     }
   };
 
+  handleDownloadFileRef.current = handleDownloadFile;
+
   const handlePrintMapFile = async (e, file) => {
     if (e) e.stopPropagation();
-    if (!file?.url || !isPrintableMapFile(file, selectedCourse) || printingFileKey) return;
+    if (!file?.url || !canPrintFile(file, selectedCourse) || printingFileKey) return;
 
     activePrintCleanupRef.current?.();
 
@@ -1425,7 +1478,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
           cleanup();
           Swal.fire({
             icon: "error",
-            title: "No se pudo imprimir el mapa",
+            title: "No se pudo imprimir el archivo",
             text: "No se pudo cargar la imagen para imprimir. Intenta nuevamente.",
             background: "#18112b",
             color: "#ffffff",
@@ -2126,7 +2179,11 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                   <div className="hidden lg:flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-container-low border border-white/5">
                     <span className="w-1.5 h-1.5 rounded-full bg-secondary animate-pulse"></span>
                     <span className="text-[10px] text-secondary uppercase tracking-widest font-bold">
-                      {isCurrentFilePrintableMap
+                      {isCurrentFileDownloadable && isCurrentFilePrintable
+                        ? "Descarga e Impresión Habilitadas"
+                        : isCurrentFileDownloadable
+                        ? "Descarga Habilitada - Impresión Protegida"
+                        : isCurrentFilePrintable
                         ? "Impresión Habilitada - Protección Anti-Descarga"
                         : "Solo Lectura - Protección Anti-Descarga"}
                     </span>
@@ -2299,23 +2356,27 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                         const isCurrent = selectedFile?.name === archivo.name;
                         const isVideo = archivo.fileType?.includes("video") || archivo.name?.toLowerCase().endsWith(".mp4");
                         const isAudio = archivo.fileType?.includes("audio") || archivo.name?.toLowerCase().endsWith(".mp3");
-                        const canPrintMap = isPrintableMapFile(archivo, selectedCourse);
-                        const canDownloadWord = !canPrintMap && isWordFile(archivo);
+                        const { allowView: canView, allowDownload: canDownload, allowPrint: canPrint } = getFilePermissions(archivo, selectedCourse);
+                        const permMeta = getFilePermissionBadgeMeta(archivo, selectedCourse);
                         const fileKey = archivo.url || archivo.name || `file-${aIdx}`;
                         const isPrintingThis = printingFileKey === fileKey;
+                        const isDownloadingThis = downloadingFileKey === fileKey;
 
                         return (
                           <div
                             key={aIdx}
                             onClick={() => {
+                              if (!canView) return;
                               setSelectedFile(archivo);
                               setViewFormat(isVideo ? "interactive" : "embed");
                               window.scrollTo({ top: 0, behavior: "smooth" });
                             }}
-                            className={`p-3 rounded-2xl transition-all flex items-center justify-between gap-3 text-left border cursor-pointer ${
-                              isCurrent
-                                ? "bg-primary-container/25 border-primary/40 shadow-lg ring-1 ring-primary/30"
-                                : "bg-surface-container-low hover:bg-surface-container-high border-white/5"
+                            className={`p-3 rounded-2xl transition-all flex items-center justify-between gap-3 text-left border ${
+                              !canView
+                                ? "bg-surface-container-low/60 border-white/5 cursor-default opacity-90"
+                                : isCurrent
+                                ? "bg-primary-container/25 border-primary/40 shadow-lg ring-1 ring-primary/30 cursor-pointer"
+                                : "bg-surface-container-low hover:bg-surface-container-high border-white/5 cursor-pointer"
                             }`}
                           >
                             <div className="flex items-center gap-3 min-w-0">
@@ -2337,14 +2398,22 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                 <div className="flex items-center gap-1.5 text-[10px] text-on-surface-variant flex-wrap">
                                   <span>{archivo.size || "Material oficial"}</span>
                                   <span>•</span>
-                                  {canDownloadWord ? (
-                                    <span className="text-emerald-400 font-bold">Word Descargable</span>
-                                  ) : canPrintMap ? (
-                                    <span className="text-sky-300 font-bold">Imprimible • Sin descarga</span>
-                                  ) : (
-                                    <span className="text-amber-300/90 font-semibold">Solo ver en web</span>
-                                  )}
-                                  {isCurrent && (
+                                  <span
+                                    className={
+                                      canDownload && canPrint
+                                        ? "text-indigo-300 font-bold"
+                                        : canDownload
+                                        ? "text-emerald-400 font-bold"
+                                        : canPrint
+                                        ? "text-sky-300 font-bold"
+                                        : canView
+                                        ? "text-amber-300/90 font-semibold"
+                                        : "text-outline font-semibold"
+                                    }
+                                  >
+                                    {permMeta.label}
+                                  </span>
+                                  {isCurrent && canView && (
                                     <>
                                       <span>•</span>
                                       <span className="text-secondary font-semibold flex items-center gap-1">
@@ -2357,23 +2426,27 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {canDownloadWord ? (
+                            <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                              {canDownload && (
                                 <button
                                   type="button"
-                                  onClick={(e) => handleDownloadWordFile(e, archivo)}
-                                  title="Descargar archivo Word"
-                                  className="px-2.5 py-1 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold flex items-center gap-1 transition-colors"
+                                  disabled={isDownloadingThis}
+                                  onClick={(e) => handleDownloadFile(e, archivo)}
+                                  title="Descargar archivo"
+                                  className="px-2.5 py-1 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 disabled:opacity-60 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold flex items-center gap-1 transition-colors"
                                 >
-                                  <span className="material-symbols-outlined text-[14px]">download</span>
-                                  <span>Descargar</span>
+                                  <span className={`material-symbols-outlined text-[14px] ${isDownloadingThis ? "animate-spin" : ""}`}>
+                                    {isDownloadingThis ? "progress_activity" : "download"}
+                                  </span>
+                                  <span>{isDownloadingThis ? "Bajando..." : "Descargar"}</span>
                                 </button>
-                              ) : canPrintMap ? (
+                              )}
+                              {canPrint && (
                                 <button
                                   type="button"
                                   disabled={Boolean(printingFileKey)}
                                   onClick={(e) => handlePrintMapFile(e, archivo)}
-                                  title="Imprimir mapa (descarga deshabilitada)"
+                                  title="Imprimir archivo"
                                   className="px-2.5 py-1 rounded-xl bg-sky-500/20 hover:bg-sky-500/35 disabled:opacity-60 text-sky-200 border border-sky-400/35 text-[10px] font-bold flex items-center gap-1 transition-colors"
                                 >
                                   <span className={`material-symbols-outlined text-[14px] ${isPrintingThis ? "animate-spin" : ""}`}>
@@ -2381,17 +2454,24 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                   </span>
                                   <span>{isPrintingThis ? "Preparando..." : "Imprimir"}</span>
                                 </button>
-                              ) : (
+                              )}
+                              {!canDownload && !canPrint && (
                                 <span
-                                  title="Descarga prohibida — Solo lectura en la web"
+                                  title={
+                                    canView
+                                      ? "Descarga e impresión deshabilitadas — Solo lectura en la web"
+                                      : "Archivo bloqueado por el administrador"
+                                  }
                                   className="material-symbols-outlined text-outline text-[16px]"
                                 >
                                   lock
                                 </span>
                               )}
-                              <span className="material-symbols-outlined text-primary text-[18px] shrink-0">
-                                {isCurrent ? "visibility" : "play_circle"}
-                              </span>
+                              {canView && (
+                                <span className="material-symbols-outlined text-primary text-[18px] shrink-0">
+                                  {isCurrent ? "visibility" : "play_circle"}
+                                </span>
+                              )}
                             </div>
                           </div>
                         );
@@ -2433,67 +2513,104 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                 {/* ======================================================== */}
                 <section className="lg:col-span-8 flex flex-col gap-4 order-1 lg:order-2">
                   {selectedFile?.fileType?.includes("video") ? (
-                    <div
-                      className={
-                        isViewerExpanded
-                          ? "fixed inset-0 z-[5000] bg-surface-container-lowest p-4 sm:p-6 flex flex-col gap-3 select-none print:hidden"
-                          : "relative bg-surface-container-lowest rounded-3xl p-6 shadow-2xl border border-white/5 overflow-hidden flex flex-col gap-4 print:hidden"
-                      }
-                    >
-                      <div
-                        className={`relative w-full rounded-2xl overflow-hidden bg-black shadow-inner ${
-                          isViewerExpanded ? "flex-1 min-h-0" : "aspect-video"
-                        }`}
-                      >
-                        <video
-                          src={selectedFile.url}
-                          controls
-                          controlsList="nodownload noremoteplayback"
-                          disablePictureInPicture
-                          className={`w-full h-full object-contain ${viewerBlackout ? "opacity-0 pointer-events-none" : ""}`}
-                        />
-                        {renderViewerBlackoutOverlay()}
-                      </div>
-                      <div className="flex items-center justify-between gap-3 text-xs text-on-surface-variant pt-2 flex-wrap">
-                        <span className="font-semibold text-white truncate">{selectedFile.name}</span>
-                        <div className="flex items-center gap-3 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => setIsViewerExpanded((v) => !v)}
-                            className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-semibold text-white transition-colors"
+                    (() => {
+                      const canViewVideo = canViewFile(selectedFile);
+                      const canDownloadVideo = canDownloadFile(selectedFile, selectedCourse);
+                      const videoKey = selectedFile.url || selectedFile.name || "video";
+                      const isDownloadingVideo = downloadingFileKey === videoKey;
+                      return (
+                        <div
+                          className={
+                            isViewerExpanded
+                              ? "fixed inset-0 z-[5000] bg-surface-container-lowest p-4 sm:p-6 flex flex-col gap-3 select-none print:hidden"
+                              : "relative bg-surface-container-lowest rounded-3xl p-6 shadow-2xl border border-white/5 overflow-hidden flex flex-col gap-4 print:hidden"
+                          }
+                        >
+                          <div
+                            className={`relative w-full rounded-2xl overflow-hidden bg-black shadow-inner ${
+                              isViewerExpanded ? "flex-1 min-h-0" : "aspect-video"
+                            }`}
                           >
-                            <span className="material-symbols-outlined text-[15px]">
-                              {isViewerExpanded ? "fullscreen_exit" : "fullscreen"}
-                            </span>
-                            <span>{isViewerExpanded ? "Salir" : "Pantalla completa"}</span>
-                          </button>
-                          {hasScenarios && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setIsViewerExpanded(false);
-                                setSelectedFile(
-                                  (selectedCourse.archivos || []).find(
-                                    (f) => !f.fileType?.includes("video")
-                                  ) || null
-                                );
-                                setViewFormat("interactive");
-                              }}
-                              className="text-primary hover:underline font-bold"
-                            >
-                              Ver Escenarios ({activeScenariosList.length}) &rarr;
-                            </button>
-                          )}
+                            {canViewVideo ? (
+                              <>
+                                <video
+                                  src={selectedFile.url}
+                                  controls
+                                  controlsList={canDownloadVideo ? undefined : "nodownload noremoteplayback"}
+                                  disablePictureInPicture
+                                  className={`w-full h-full object-contain ${viewerBlackout ? "opacity-0 pointer-events-none" : ""}`}
+                                />
+                                {renderViewerBlackoutOverlay()}
+                              </>
+                            ) : (
+                              <div className="w-full h-full flex flex-col items-center justify-center gap-3 text-center p-6 text-on-surface-variant">
+                                <span className="material-symbols-outlined text-[40px] text-primary">visibility_off</span>
+                                <p className="text-sm font-bold text-white">Visualización en web deshabilitada</p>
+                                <p className="text-xs max-w-sm">
+                                  El administrador habilitó este archivo únicamente para las acciones permitidas en la barra superior.
+                                </p>
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between gap-3 text-xs text-on-surface-variant pt-2 flex-wrap">
+                            <span className="font-semibold text-white truncate">{selectedFile.name}</span>
+                            <div className="flex items-center gap-3 shrink-0 flex-wrap">
+                              {canDownloadVideo ? (
+                                <button
+                                  type="button"
+                                  disabled={isDownloadingVideo}
+                                  onClick={(e) => handleDownloadFile(e, selectedFile)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 disabled:opacity-60 border border-emerald-500/40 text-[11px] font-bold text-emerald-300 transition-colors"
+                                >
+                                  <span className={`material-symbols-outlined text-[14px] ${isDownloadingVideo ? "animate-spin" : ""}`}>
+                                    {isDownloadingVideo ? "progress_activity" : "download"}
+                                  </span>
+                                  <span>{isDownloadingVideo ? "Descargando..." : "Descargar"}</span>
+                                </button>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-surface-container-high border border-white/10 text-[10px] font-semibold text-on-surface-variant">
+                                  <span className="material-symbols-outlined text-[13px] text-emerald-400">lock</span>
+                                  Solo ver en web
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setIsViewerExpanded((v) => !v)}
+                                className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-semibold text-white transition-colors"
+                              >
+                                <span className="material-symbols-outlined text-[15px]">
+                                  {isViewerExpanded ? "fullscreen_exit" : "fullscreen"}
+                                </span>
+                                <span>{isViewerExpanded ? "Salir" : "Pantalla completa"}</span>
+                              </button>
+                              {hasScenarios && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setIsViewerExpanded(false);
+                                    setSelectedFile(
+                                      (selectedCourse.archivos || []).find(
+                                        (f) => !f.fileType?.includes("video")
+                                      ) || null
+                                    );
+                                    setViewFormat("interactive");
+                                  }}
+                                  className="text-primary hover:underline font-bold"
+                                >
+                                  Ver Escenarios ({activeScenariosList.length}) &rarr;
+                                </button>
+                              )}
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    </div>
+                      );
+                    })()
                   ) : viewFormat === "embed" && selectedFile?.url ? (
                      (() => {
                        const url = selectedFile.url;
                        const nm = String(selectedFile.name || url).toLowerCase();
                        const ft = String(selectedFile.fileType || "").toLowerCase();
-                       const canPrintMap = isPrintableMapFile(selectedFile, selectedCourse);
-                       const canDownloadWord = !canPrintMap && isWordFile(selectedFile);
+                       const { allowView: canView, allowDownload: canDownload, allowPrint: canPrint } = getFilePermissions(selectedFile, selectedCourse);
                        const isPdf = isPdfDocument(selectedFile);
                        const isImg = isImageDocument(selectedFile);
                        const isAud = ft.includes("audio") || /\.(mp3|wav|ogg|m4a)(\?|$|#)/.test(nm);
@@ -2502,11 +2619,24 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                        const isData = url.startsWith("data:");
                        const currentFileKey = selectedFile.url || selectedFile.name || "map";
                        const isPrintingCurrent = printingFileKey === currentFileKey;
+                       const isDownloadingCurrent = downloadingFileKey === currentFileKey;
                        const pdfViewerSrc = url.includes("#")
                          ? url
                          : `${url}#toolbar=0&navpanes=0&scrollbar=1&view=FitH`;
                        let content;
-                       if (isImg) {
+                       if (!canView) {
+                         content = (
+                           <div className="w-full h-full flex flex-col items-center justify-center gap-3 text-center text-on-surface-variant text-sm px-6">
+                             <span className="material-symbols-outlined text-[42px] text-primary">visibility_off</span>
+                             <span className="font-bold text-white">Visualización en web deshabilitada</span>
+                             <span className="text-xs max-w-sm">
+                               {canDownload || canPrint
+                                 ? "Podés usar los botones habilitados arriba para descargar o imprimir este material."
+                                 : "Este material no tiene permisos de visualización, descarga ni impresión."}
+                             </span>
+                           </div>
+                         );
+                       } else if (isImg) {
                          content = (
                            <img
                              src={url}
@@ -2522,7 +2652,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                              <audio
                                src={url}
                                controls
-                               controlsList="nodownload noplaybackrate"
+                               controlsList={canDownload ? "noplaybackrate" : "nodownload noplaybackrate"}
                                onContextMenu={(e) => e.preventDefault()}
                                className="w-full max-w-xl"
                              />
@@ -2551,13 +2681,13 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                className="w-full h-full border-0"
                                title={selectedFile.name}
                                sandbox={
-                                 canDownloadWord
+                                 canDownload
                                    ? "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
                                    : "allow-scripts allow-same-origin allow-forms"
                                }
                              />
-                             {/* Si NO es Word (ej. PowerPoint / Excel), bloqueamos el menú contextual/botón de descarga inferior derecho del visor de Office */}
-                             {!canDownloadWord && (
+                             {/* Si descarga está deshabilitada, bloqueamos el menú contextual/botón de descarga inferior derecho del visor de Office */}
+                             {!canDownload && (
                                <>
                                  <div
                                    onContextMenu={(e) => e.preventDefault()}
@@ -2593,14 +2723,17 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                  ? "El documento está listo para visualización en la plataforma."
                                  : "Este archivo no se puede previsualizar aquí."}
                              </span>
-                             {canDownloadWord && (
+                             {canDownload && (
                                <button
                                  type="button"
-                                 onClick={(e) => handleDownloadWordFile(e, selectedFile)}
-                                 className="mt-2 px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg transition-all"
+                                 disabled={isDownloadingCurrent}
+                                 onClick={(e) => handleDownloadFile(e, selectedFile)}
+                                 className="mt-2 px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-2 shadow-lg transition-all"
                                >
-                                 <span className="material-symbols-outlined text-[16px]">download</span>
-                                 <span>Descargar Archivo Word Editable</span>
+                                 <span className={`material-symbols-outlined text-[16px] ${isDownloadingCurrent ? "animate-spin" : ""}`}>
+                                   {isDownloadingCurrent ? "progress_activity" : "download"}
+                                 </span>
+                                 <span>{isDownloadingCurrent ? "Descargando..." : "Descargar Archivo"}</span>
                                </button>
                              )}
                            </div>
@@ -2617,27 +2750,33 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                          >
                            <div className="flex items-center justify-between gap-3 text-xs border-b border-white/5 pb-2.5 flex-wrap">
                              <span className="font-semibold text-white truncate">{selectedFile.name}</span>
-                             <div className="flex items-center gap-2.5 shrink-0">
-                               {canDownloadWord ? (
+                             <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+                               {canDownload && (
                                  <button
                                    type="button"
-                                   onClick={(e) => handleDownloadWordFile(e, selectedFile)}
-                                   className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-[11px] font-bold text-emerald-300 transition-colors"
+                                   disabled={isDownloadingCurrent}
+                                   onClick={(e) => handleDownloadFile(e, selectedFile)}
+                                   className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 disabled:opacity-60 border border-emerald-500/40 text-[11px] font-bold text-emerald-300 transition-colors"
                                  >
-                                   <span className="material-symbols-outlined text-[14px]">download</span>
-                                   <span>Descargar Word</span>
-                                 </button>
-                               ) : canPrintMap ? (
-                                 <>
-                                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-surface-container-high border border-white/10 text-[10px] font-semibold text-on-surface-variant">
-                                     <span className="material-symbols-outlined text-[13px] text-emerald-400">lock</span>
-                                     Solo impresión (Descarga prohibida)
+                                   <span className={`material-symbols-outlined text-[14px] ${isDownloadingCurrent ? "animate-spin" : ""}`}>
+                                     {isDownloadingCurrent ? "progress_activity" : "download"}
                                    </span>
+                                   <span>{isDownloadingCurrent ? "Descargando..." : "Descargar"}</span>
+                                 </button>
+                               )}
+                               {canPrint && (
+                                 <>
+                                   {!canDownload && (
+                                     <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-surface-container-high border border-white/10 text-[10px] font-semibold text-on-surface-variant">
+                                       <span className="material-symbols-outlined text-[13px] text-emerald-400">lock</span>
+                                       Solo impresión (Descarga prohibida)
+                                     </span>
+                                   )}
                                    <button
                                      type="button"
                                      disabled={Boolean(printingFileKey)}
                                      onClick={(e) => handlePrintMapFile(e, selectedFile)}
-                                     title="Imprimir mapa (descarga deshabilitada)"
+                                     title={canDownload ? "Imprimir archivo" : "Imprimir archivo (descarga deshabilitada)"}
                                      className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-primary-container hover:bg-primary disabled:opacity-60 border border-primary/50 text-[11px] font-bold text-white shadow-[0_0_12px_rgba(124,58,237,0.35)] transition-colors"
                                    >
                                      <span className={`material-symbols-outlined text-[15px] ${isPrintingCurrent ? "animate-spin" : ""}`}>
@@ -2646,7 +2785,8 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                      <span>{isPrintingCurrent ? "Preparando..." : "Imprimir"}</span>
                                    </button>
                                  </>
-                               ) : (
+                               )}
+                               {!canDownload && !canPrint && (
                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-surface-container-high border border-white/10 text-[10px] font-semibold text-on-surface-variant">
                                    <span className="material-symbols-outlined text-[13px] text-emerald-400">lock</span>
                                    Solo lectura en web (Descarga prohibida)

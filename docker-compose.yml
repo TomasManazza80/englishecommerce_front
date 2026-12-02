@@ -1,0 +1,18 @@
+version: '3.8'
+
+services:
+  kokoro-tts:
+    image: ghcr.io/remsky/kokoro-fastapi:v1.0.0
+    container_name: kokoro-tts
+    ports:
+      - "8000:8000"
+    environment:
+      - PORT=8000
+    volumes:
+      - kokoro-weights:/app/weights
+      - kokoro-voices:/app/voices
+    restart: unless-stopped
+
+volumes:
+  kokoro-weights:
+  kokoro-voices:

@@ -21,16 +21,20 @@ import {
   FiUsers,
   FiAward,
   FiEdit3,
-  FiVolume2,
-  FiPrinter
+  FiVolume2
 } from "react-icons/fi";
 import { motion, AnimatePresence } from "framer-motion";
 import CategoryManager from "../../../components/admin/CategoryManager";
 import CoverImageCropModal from "../../../components/admin/CoverImageCropModal";
+import FilePermissionSwitches, {
+  FilePermissionsSummaryBar
+} from "../../../components/admin/FilePermissionSwitches";
 import MisCursos from "../../MisCursos/MisCursos";
 import {
-  isPrintableMapFile,
-  supportsDirectPrintFormat
+  getFilePermissions,
+  getFilePermissionBadgeMeta,
+  withDefaultFilePermissions,
+  buildUpdatedFilePermissions
 } from "../../../utils/mapPrintPolicy";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
@@ -364,29 +368,35 @@ const CourseInteractivePreviewModal = ({ producto, onClose }) => {
         const fileName = file.name || file.nombre || `Material de Estudio ${idx + 1}`;
         const isVideo = file.fileType?.includes("video") || fileName.toLowerCase().endsWith(".mp4");
         const isAudio = file.fileType?.includes("audio") || fileName.toLowerCase().endsWith(".mp3");
-        const isPrintableMap = isPrintableMapFile(file, producto);
-        const isWord = !isPrintableMap && (/\.(docx?|rtf)$/i.test(fileName) || String(file.fileType || "").includes("word") || file.badge === "WORD");
+        const isWord = /\.(docx?|rtf)$/i.test(fileName) || String(file.fileType || "").includes("word") || file.badge === "WORD";
         const isPpt = /\.(pptx?)$/i.test(fileName) || String(file.fileType || "").includes("presentation") || file.badge === "POWERPOINT";
+        const perms = getFilePermissions(file, producto);
+        const permMeta = getFilePermissionBadgeMeta(file, producto);
+        const accessNote = perms.allowDownload && perms.allowPrint
+          ? "Descargable e Imprimible"
+          : perms.allowDownload
+          ? "Descargable"
+          : perms.allowPrint
+          ? "Imprimible · Sin Descarga"
+          : "Solo Web";
 
         list.push({
           num: String(list.length + 1).padStart(2, "0"),
           title: fileName,
           duration: isVideo
-            ? "Lección en Video HD (Solo Web)"
+            ? `Lección en Video HD (${accessNote})`
             : isAudio
-            ? "Práctica de Listening Nativo (Solo Web)"
+            ? `Práctica de Listening Nativo (${accessNote})`
             : isWord
-            ? "Documento Word Editable (Descargable)"
-            : isPrintableMap
-            ? "Mapa Visual Imprimible (Sin Descarga)"
+            ? `Documento Word (${accessNote})`
             : isPpt
-            ? "Presentación Interactiva (Solo Web)"
-            : "Guía PDF Digital de Estudio (Solo Web)",
+            ? `Presentación Interactiva (${accessNote})`
+            : `Material Digital de Estudio (${accessNote})`,
           content: `Material oficial del curso '${producto?.nombre || "EnglishBloom"}'. Incluye vocabulario práctico, expresiones esenciales y ejercicios guiados.`,
           tags: [
-            isVideo ? "Video HD" : isAudio ? "Audio Listening" : isWord ? "Word Descargable" : isPrintableMap ? "Mapa Imprimible" : isPpt ? "PowerPoint" : "Documento PDF",
+            isVideo ? "Video HD" : isAudio ? "Audio Listening" : isWord ? "Documento Word" : isPpt ? "PowerPoint" : "Documento PDF",
             "Material Oficial",
-            isWord ? "Descarga Permitida" : isPrintableMap ? "Solo Impresión (Sin Descarga)" : "Protegido Solo Web 🔒"
+            perms.viewOnly ? `${permMeta.label} 🔒` : permMeta.label
           ]
         });
       });
@@ -910,11 +920,7 @@ export default function CargaDeProductos() {
             size: sizeMB,
             _pdfBase64: pdfBase64
           };
-          const autoPrintableMap = isPrintableMapFile(item, nuevoProducto);
-          return {
-            ...item,
-            ...(autoPrintableMap ? { allowPrint: true, esMapa: true } : {})
-          };
+          return withDefaultFilePermissions(item, nuevoProducto);
         })
       );
 
@@ -1247,7 +1253,7 @@ export default function CargaDeProductos() {
     selectedScenario?.questions?.[activeQuestionIdx] || selectedScenario?.questions?.[0] || null;
 
   return (
-    <div className="p-6 space-y-6 max-w-7xl mx-auto bg-[#E8E6DF] rounded-2xl font-['Inter',sans-serif] text-neutral-900">
+    <div className="p-4 space-y-4 max-w-6xl mx-auto bg-[#E8E6DF] rounded-2xl font-['Inter',sans-serif] text-neutral-900">
       {showPreviewModal && (
         <CourseInteractivePreviewModal
           producto={nuevoProducto}
@@ -1264,14 +1270,14 @@ export default function CargaDeProductos() {
           document.body
         )}
 
-      {/* ── HEADER DEL MÓDULO ── */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      {/* ── HEADER COMPACTO DEL MÓDULO ── */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold text-neutral-900 tracking-tight">
+          <h1 className="text-lg font-semibold text-neutral-900 tracking-tight">
             Configurador de Cursos
           </h1>
-          <p className="text-xs text-neutral-500 mt-1">
-            Selecciona el tipo de material, sube archivos (PowerPoint, PDF, Word) y genera ejercicios interactivos con IA.
+          <p className="text-xs text-neutral-500">
+            Selecciona el tipo de material, sube archivos y genera ejercicios interactivos con IA.
           </p>
         </div>
 
@@ -1279,52 +1285,52 @@ export default function CargaDeProductos() {
           <button
             type="button"
             onClick={() => setShowPreviewModal(true)}
-            className="h-10 px-4 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white hover:bg-[#FAF9F6] text-neutral-700 border border-[#E2E2DC] transition-colors"
+            className="h-8 px-3 text-xs font-medium rounded-lg inline-flex items-center justify-center gap-1.5 bg-white hover:bg-[#FAF9F6] text-neutral-700 border border-[#E2E2DC] transition-colors"
           >
-            <FiEye className="w-4 h-4 text-neutral-500" />
-            <span>Vista Previa Antes de Adquirirlo</span>
+            <FiEye className="w-3.5 h-3.5 text-neutral-500" />
+            <span>Vista Venta</span>
           </button>
 
           <button
             type="button"
             onClick={() => setShowPurchasedPreviewModal(true)}
-            className="h-10 px-4 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white hover:bg-[#FAF9F6] text-neutral-700 border border-[#E2E2DC] transition-colors"
+            className="h-8 px-3 text-xs font-medium rounded-lg inline-flex items-center justify-center gap-1.5 bg-white hover:bg-[#FAF9F6] text-neutral-700 border border-[#E2E2DC] transition-colors"
           >
-            <FiBookOpen className="w-4 h-4 text-neutral-500" />
-            <span>Vista Previa Ya Adquirido</span>
+            <FiBookOpen className="w-3.5 h-3.5 text-neutral-500" />
+            <span>Vista Alumno</span>
           </button>
 
           <button
             type="button"
             onClick={handleSaveCourse}
             disabled={savingCourse}
-            className="h-10 px-4 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-[#19191B] hover:bg-neutral-800 text-white transition-colors disabled:opacity-50"
+            className="h-8 px-3.5 text-xs font-medium rounded-lg inline-flex items-center justify-center gap-1.5 bg-[#19191B] hover:bg-neutral-800 text-white transition-colors disabled:opacity-50"
           >
-            <FiCheck className="w-4 h-4" />
+            <FiCheck className="w-3.5 h-3.5" />
             <span>{savingCourse ? "Guardando..." : "Publicar Curso"}</span>
           </button>
         </div>
       </div>
 
-      {/* ── BARRA DE 3 PASOS NAVEGABLES ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      {/* ── BARRA COMPACTA DE 3 PASOS NAVEGABLES ── */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
         {[
           {
             num: 1,
-            title: "1. Tipo de Material y Datos",
+            title: "1. Tipo y Datos",
             sub: currentMaterialType
               ? `${currentMaterialType.emoji} ${currentMaterialType.title}`
               : "Docentes, Estudiantes o Lectura"
           },
           {
             num: 2,
-            title: "2. Archivos (PPT, PDF, Word)",
-            sub: `${nuevoProducto.archivosInfoproducto.length} archivo(s) cargado(s)`
+            title: `2. Archivos (${nuevoProducto.archivosInfoproducto.length})`,
+            sub: "PPT, PDF, Word y permisos"
           },
           {
             num: 3,
-            title: "3. Ejercicios IA desde PDF",
-            sub: `${currentScenarios.length} escenario(s) interactivo(s)`
+            title: `3. Ejercicios IA (${currentScenarios.length})`,
+            sub: "Escenarios y preguntas"
           }
         ].map((item) => {
           const isActive = step === item.num;
@@ -1338,7 +1344,7 @@ export default function CargaDeProductos() {
               key={item.num}
               type="button"
               onClick={() => setStep(item.num)}
-              className={`p-4 rounded-2xl border text-left transition-colors flex items-center gap-3 shadow-xs ${
+              className={`px-3 py-2 rounded-xl border text-left transition-colors flex items-center gap-2.5 shadow-xs ${
                 isActive
                   ? "bg-[#19191B] border-neutral-900 text-white"
                   : isDone
@@ -1347,7 +1353,7 @@ export default function CargaDeProductos() {
               }`}
             >
               <div
-                className={`w-8 h-8 rounded-xl flex items-center justify-center font-semibold text-xs shrink-0 ${
+                className={`w-6 h-6 rounded-lg flex items-center justify-center font-semibold text-[11px] shrink-0 ${
                   isActive
                     ? "bg-white/15 text-white"
                     : isDone
@@ -1355,12 +1361,12 @@ export default function CargaDeProductos() {
                     : "bg-[#F3F2EE] text-neutral-600"
                 }`}
               >
-                {isDone && !isActive ? <FiCheck className="w-4 h-4" /> : item.num}
+                {isDone && !isActive ? <FiCheck className="w-3.5 h-3.5" /> : item.num}
               </div>
               <div className="min-w-0">
                 <p className="text-xs font-medium truncate">{item.title}</p>
                 <p
-                  className={`text-xs truncate mt-0.5 ${
+                  className={`text-[11px] truncate ${
                     isActive ? "text-neutral-300" : "text-neutral-500"
                   }`}
                 >
@@ -1829,114 +1835,120 @@ export default function CargaDeProductos() {
 
               {/* Lista de Archivos Almacenados */}
               <div className="space-y-3">
-                <span className="text-xs font-medium uppercase tracking-wider text-neutral-500 block">
-                  Archivos Guardados en este Curso ({nuevoProducto.archivosInfoproducto.length})
-                </span>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-medium uppercase tracking-wider text-neutral-500 block">
+                      Archivos Guardados en este Curso ({nuevoProducto.archivosInfoproducto.length})
+                    </span>
+                    {nuevoProducto.archivosInfoproducto.length > 0 && (
+                      <p className="text-[11px] text-neutral-500 mt-0.5">
+                        Configurá individualmente qué archivos puede descargar, imprimir o solo ver el alumno.
+                      </p>
+                    )}
+                  </div>
+                  <FilePermissionsSummaryBar
+                    files={nuevoProducto.archivosInfoproducto}
+                    course={nuevoProducto}
+                  />
+                </div>
 
                 {nuevoProducto.archivosInfoproducto.length === 0 ? (
                   <div className="p-6 rounded-2xl bg-[#FAF9F6] border border-[#ECECE6] text-center text-xs text-neutral-500">
                     Aún no has cargado archivos. Sube un PowerPoint, PDF o Word arriba.
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                     {nuevoProducto.archivosInfoproducto.map((archivo, idx) => {
                       const meta = detectFileMetadata(archivo.name, archivo.fileType);
                       const isPdf = meta.badge === "PDF";
-                      const canTogglePrint = supportsDirectPrintFormat(archivo);
-                      const isMapPrintable = isPrintableMapFile(archivo, nuevoProducto);
+                      const permBadge = getFilePermissionBadgeMeta(archivo, nuevoProducto);
 
                       return (
                         <div
                           key={idx}
-                          className="p-4 rounded-2xl bg-white border border-[#ECECE6] shadow-xs flex items-center justify-between gap-3 flex-wrap"
+                          className="p-4 rounded-2xl bg-white border border-[#ECECE6] shadow-xs flex flex-col gap-3"
                         >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-10 h-10 rounded-xl bg-[#FAF9F6] border border-[#ECECE6] flex items-center justify-center text-lg shrink-0">
-                              {meta.icon}
-                            </div>
-                            <div className="min-w-0">
-                              <p className="text-xs font-medium text-neutral-900 truncate">
-                                {archivo.name}
-                              </p>
-                              <div className="flex items-center gap-2 mt-1 flex-wrap">
-                                <span
-                                  className={`text-xs font-medium px-2 py-0.5 rounded-xl border ${meta.badgeColor}`}
-                                >
-                                  {meta.badge}
-                                </span>
-                                {isMapPrintable && (
-                                  <span className="text-[11px] font-medium px-2 py-0.5 rounded-xl border bg-sky-50 text-sky-700 border-sky-200">
-                                    Mapa Imprimible · Sin descarga
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                              <div className="w-10 h-10 rounded-xl bg-[#FAF9F6] border border-[#ECECE6] flex items-center justify-center text-lg shrink-0">
+                                {meta.icon}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-medium text-neutral-900 truncate" title={archivo.name}>
+                                  {archivo.name}
+                                </p>
+                                <div className="flex items-center gap-2 mt-1 flex-wrap">
+                                  <span
+                                    className={`text-[11px] font-medium px-2 py-0.5 rounded-lg border ${meta.badgeColor}`}
+                                  >
+                                    {meta.badge}
                                   </span>
-                                )}
-                                {archivo.size && (
-                                  <span className="text-xs text-neutral-500">
-                                    {archivo.size}
+                                  <span
+                                    className={`text-[11px] font-medium px-2 py-0.5 rounded-lg border ${permBadge.badgeClass}`}
+                                  >
+                                    {permBadge.label}
                                   </span>
-                                )}
+                                  {archivo.size && (
+                                    <span className="text-[11px] text-neutral-500">
+                                      {archivo.size}
+                                    </span>
+                                  )}
+                                </div>
                               </div>
                             </div>
-                          </div>
 
-                          <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                            {canTogglePrint && (
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {isPdf && archivo._pdfBase64 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    generateScenariosFromPdfBase64(archivo._pdfBase64, archivo.name)
+                                  }
+                                  disabled={generatingFromPdf}
+                                  className="h-8 px-2.5 text-[11px] font-medium rounded-xl inline-flex items-center justify-center gap-1.5 bg-[#19191B] hover:bg-neutral-800 text-white transition-colors"
+                                  title="Generar ejercicios IA desde este PDF"
+                                >
+                                  <FiCpu className="w-3.5 h-3.5" />
+                                  <span>Crear IA</span>
+                                </button>
+                              )}
+
                               <button
                                 type="button"
                                 onClick={() =>
                                   setNuevoProducto((prev) => ({
                                     ...prev,
-                                    archivosInfoproducto: prev.archivosInfoproducto.map((item, i) =>
-                                      i === idx
-                                        ? {
-                                            ...item,
-                                            allowPrint: !isMapPrintable,
-                                            esMapa: !isMapPrintable
-                                          }
-                                        : item
+                                    archivosInfoproducto: prev.archivosInfoproducto.filter(
+                                      (_, i) => i !== idx
                                     )
                                   }))
                                 }
-                                className={`h-9 px-3 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 border transition-colors ${
-                                  isMapPrintable
-                                    ? "bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100"
-                                    : "bg-white text-neutral-600 border-[#E2E2DC] hover:bg-[#FAF9F6]"
-                                }`}
-                                title="Permitir impresión directa sin descarga (Mapas / Grammar Maps)"
+                                className="h-8 w-8 rounded-xl inline-flex items-center justify-center text-neutral-500 hover:text-red-700 hover:bg-red-50 transition-colors"
+                                title="Eliminar archivo"
                               >
-                                <FiPrinter className="w-3.5 h-3.5" />
-                                <span>{isMapPrintable ? "Imprimible" : "Permitir imprimir"}</span>
+                                <FiTrash2 className="w-4 h-4" />
                               </button>
-                            )}
-                            {isPdf && archivo._pdfBase64 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  generateScenariosFromPdfBase64(archivo._pdfBase64, archivo.name)
-                                }
-                                disabled={generatingFromPdf}
-                                className="h-9 px-3 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 bg-[#19191B] hover:bg-neutral-800 text-white transition-colors"
-                                title="Generar ejercicios IA desde este PDF"
-                              >
-                                <FiCpu className="w-4 h-4" />
-                                <span>Crear Ejercicios IA</span>
-                              </button>
-                            )}
+                            </div>
+                          </div>
 
-                            <button
-                              type="button"
-                              onClick={() =>
+                          <div className="pt-3 border-t border-[#F1F1EB] space-y-1.5">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400 block">
+                              Permisos del archivo
+                            </span>
+                            <FilePermissionSwitches
+                              file={archivo}
+                              course={nuevoProducto}
+                              onToggle={(action) =>
                                 setNuevoProducto((prev) => ({
                                   ...prev,
-                                  archivosInfoproducto: prev.archivosInfoproducto.filter(
-                                    (_, i) => i !== idx
+                                  archivosInfoproducto: prev.archivosInfoproducto.map((item, i) =>
+                                    i === idx
+                                      ? buildUpdatedFilePermissions(item, action, prev)
+                                      : item
                                   )
                                 }))
                               }
-                              className="h-8 w-8 rounded-xl inline-flex items-center justify-center text-neutral-500 hover:text-red-700 hover:bg-red-50 transition-colors"
-                              title="Eliminar archivo"
-                            >
-                              <FiTrash2 className="w-4 h-4" />
-                            </button>
+                            />
                           </div>
                         </div>
                       );

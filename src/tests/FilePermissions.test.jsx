@@ -1,0 +1,241 @@
+import React from "react";
+import { render, screen, fireEvent } from "@testing-library/react";
+import { describe, it, expect, vi } from "vitest";
+import { BrowserRouter } from "react-router-dom";
+import authContext from "../store/store";
+import FilePermissionSwitches from "../components/admin/FilePermissionSwitches";
+import MisCursos from "../pages/MisCursos/MisCursos";
+import {
+  getFilePermissions,
+  buildUpdatedFilePermissions,
+  withDefaultFilePermissions,
+  summarizeCourseFilePermissions
+} from "../utils/mapPrintPolicy";
+
+vi.mock("axios", () => ({
+  default: {
+    get: vi.fn().mockResolvedValue({ data: [] }),
+    post: vi.fn().mockResolvedValue({ data: {} }),
+    put: vi.fn().mockResolvedValue({ data: {} })
+  }
+}));
+
+vi.mock("jwt-decode", () => ({
+  jwtDecode: vi.fn(() => ({ email: "admin@test.com", role: "admin" }))
+}));
+
+describe("File permissions policy", () => {
+  it("supports combining Ver, Descargar, and Imprimir independently (including all 3 at once)", () => {
+    const pdf = withDefaultFilePermissions({
+      name: "Unit1.pdf",
+      fileType: "application/pdf",
+      url: "https://example.com/unit1.pdf"
+    });
+
+    expect(getFilePermissions(pdf)).toMatchObject({
+      allowView: true,
+      allowDownload: false,
+      allowPrint: false,
+      viewOnly: true,
+      canSupportPrint: true
+    });
+
+    const viewAndDownload = buildUpdatedFilePermissions(pdf, { toggle: "download" });
+    expect(getFilePermissions(viewAndDownload)).toMatchObject({
+      allowView: true,
+      allowDownload: true,
+      allowPrint: false,
+      viewOnly: false
+    });
+
+    const allThree = buildUpdatedFilePermissions(viewAndDownload, { toggle: "print" });
+    expect(getFilePermissions(allThree)).toMatchObject({
+      allowView: true,
+      allowDownload: true,
+      allowPrint: true,
+      viewOnly: false
+    });
+
+    const downloadAndPrintNoView = buildUpdatedFilePermissions(allThree, { toggle: "view" });
+    expect(getFilePermissions(downloadAndPrintNoView)).toMatchObject({
+      allowView: false,
+      allowDownload: true,
+      allowPrint: true,
+      viewOnly: false
+    });
+  });
+
+  it("overrides legacy Word/Map defaults when explicit admin flags are set", () => {
+    const lockedWord = {
+      name: "worksheet.docx",
+      fileType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      allowView: true,
+      allowDownload: false,
+      allowPrint: false
+    };
+    expect(getFilePermissions(lockedWord)).toMatchObject({
+      allowView: true,
+      allowDownload: false,
+      allowPrint: false,
+      viewOnly: true,
+      canSupportPrint: false
+    });
+
+    const lockedMap = {
+      name: "Grammar Maps.pdf",
+      fileType: "application/pdf",
+      allowView: true,
+      allowDownload: false,
+      allowPrint: false
+    };
+    expect(getFilePermissions(lockedMap, { nombre: "Grammar Maps Course" })).toMatchObject({
+      allowView: true,
+      allowDownload: false,
+      allowPrint: false,
+      viewOnly: true
+    });
+  });
+
+  it("summarizes file permissions accurately across a course", () => {
+    const files = [
+      { name: "a.pdf", fileType: "application/pdf", allowView: true, allowDownload: true, allowPrint: false },
+      { name: "b.pdf", fileType: "application/pdf", allowView: true, allowDownload: false, allowPrint: true },
+      { name: "c.pdf", fileType: "application/pdf", allowView: true, allowDownload: true, allowPrint: true },
+      { name: "d.pdf", fileType: "application/pdf", allowView: false, allowDownload: true, allowPrint: false }
+    ];
+
+    expect(summarizeCourseFilePermissions(files)).toEqual({
+      total: 4,
+      viewable: 3,
+      downloadable: 3,
+      printable: 2,
+      viewOnly: 0
+    });
+  });
+});
+
+describe("FilePermissionSwitches component", () => {
+  it("renders Ver, Descargar, and Imprimir switches and emits independent toggles", () => {
+    const onToggle = vi.fn();
+    const pdf = {
+      name: "Guide.pdf",
+      fileType: "application/pdf",
+      allowView: true,
+      allowDownload: true,
+      allowPrint: true
+    };
+
+    render(<FilePermissionSwitches file={pdf} onToggle={onToggle} />);
+
+    const viewSwitch = screen.getByRole("switch", { name: /Permitir ver Guide\.pdf/i });
+    const downloadSwitch = screen.getByRole("switch", { name: /Permitir descargar Guide\.pdf/i });
+    const printSwitch = screen.getByRole("switch", { name: /Permitir imprimir Guide\.pdf/i });
+
+    expect(viewSwitch).toHaveAttribute("aria-checked", "true");
+    expect(downloadSwitch).toHaveAttribute("aria-checked", "true");
+    expect(printSwitch).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.click(viewSwitch);
+    expect(onToggle).toHaveBeenCalledWith({ toggle: "view" });
+
+    fireEvent.click(downloadSwitch);
+    expect(onToggle).toHaveBeenCalledWith({ toggle: "download" });
+
+    fireEvent.click(printSwitch);
+    expect(onToggle).toHaveBeenCalledWith({ toggle: "print" });
+  });
+
+  it("disables Imprimir switch on non-printable formats while keeping Ver and Descargar active", () => {
+    const onToggle = vi.fn();
+    const video = {
+      name: "lesson.mp4",
+      fileType: "video/mp4",
+      allowView: true,
+      allowDownload: false,
+      allowPrint: false
+    };
+
+    render(<FilePermissionSwitches file={video} onToggle={onToggle} />);
+
+    const printSwitch = screen.getByRole("switch", { name: /Permitir imprimir lesson\.mp4/i });
+    const downloadSwitch = screen.getByRole("switch", { name: /Permitir descargar lesson\.mp4/i });
+    const viewSwitch = screen.getByRole("switch", { name: /Permitir ver lesson\.mp4/i });
+
+    expect(printSwitch).toBeDisabled();
+    expect(downloadSwitch).not.toBeDisabled();
+    expect(viewSwitch).not.toBeDisabled();
+
+    fireEvent.click(printSwitch);
+    expect(onToggle).not.toHaveBeenCalled();
+
+    fireEvent.click(downloadSwitch);
+    expect(onToggle).toHaveBeenCalledWith({ toggle: "download" });
+  });
+});
+
+describe("MisCursos individual file permission enforcement", () => {
+  const renderPreview = (archivos) =>
+    render(
+      <authContext.Provider value={{ token: "tok", role: "admin", user: { email: "admin@test.com" } }}>
+        <BrowserRouter>
+          <MisCursos
+            previewCourse={{
+              id: 99,
+              nombre: "Curso de Prueba Permisos",
+              descripcion: "Contenido de prueba",
+              archivosInfoproducto: archivos
+            }}
+            onClosePreview={() => {}}
+          />
+        </BrowserRouter>
+      </authContext.Provider>
+    );
+
+  it("renders download, print, all-three, and view-only states per individual file", () => {
+    renderPreview([
+      {
+        name: "solo-descarga.pdf",
+        fileType: "application/pdf",
+        url: "https://example.com/solo-descarga.pdf",
+        allowView: true,
+        allowDownload: true,
+        allowPrint: false
+      },
+      {
+        name: "solo-impresion.pdf",
+        fileType: "application/pdf",
+        url: "https://example.com/solo-impresion.pdf",
+        allowView: true,
+        allowDownload: false,
+        allowPrint: true
+      },
+      {
+        name: "todos.pdf",
+        fileType: "application/pdf",
+        url: "https://example.com/todos.pdf",
+        allowView: true,
+        allowDownload: true,
+        allowPrint: true
+      },
+      {
+        name: "solo-ver.pdf",
+        fileType: "application/pdf",
+        url: "https://example.com/solo-ver.pdf",
+        allowView: true,
+        allowDownload: false,
+        allowPrint: false
+      }
+    ]);
+
+    expect(screen.getByText(/Descarga Habilitada - Impresión Protegida/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("solo-impresion.pdf"));
+    expect(screen.getByText(/Impresión Habilitada - Protección Anti-Descarga/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("todos.pdf"));
+    expect(screen.getByText(/Descarga e Impresión Habilitadas/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("solo-ver.pdf"));
+    expect(screen.getByText(/Solo Lectura - Protección Anti-Descarga/i)).toBeInTheDocument();
+  });
+});

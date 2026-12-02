@@ -104,14 +104,14 @@ export const supportsDirectPrintFormat = (file) => {
   return isPdfDocument(file) || isImageDocument(file) || !isOfficeDocument(file);
 };
 
-export const isPrintableMapFile = (file, course = null) => {
+export const canPrintFile = (file, course = null) => {
   if (!supportsDirectPrintFormat(file)) return false;
 
-  if (file.allowPrint === false) return false;
+  if (typeof file.allowPrint === "boolean") return file.allowPrint;
+  if (file.viewOnly === true) return false;
 
   const isExplicitMap = Boolean(
-    file.allowPrint === true ||
-      file.printable === true ||
+    file.printable === true ||
       file.esMapa === true ||
       file.isMap === true
   );
@@ -123,4 +123,167 @@ export const isPrintableMapFile = (file, course = null) => {
   );
 
   return MAP_MATERIAL_REGEX.test(fileText) || isMapCourse(course);
+};
+
+export const isPrintableMapFile = (file, course = null) => canPrintFile(file, course);
+
+export const canViewFile = (file) => {
+  if (!file) return false;
+  if (typeof file.allowView === "boolean") return file.allowView;
+  return true;
+};
+
+export const canDownloadFile = (file, course = null) => {
+  if (!file) return false;
+
+  if (typeof file.allowDownload === "boolean") return file.allowDownload;
+  if (file.viewOnly === true) return false;
+
+  return isWordDocument(file) && !canPrintFile(file, course);
+};
+
+export const isViewOnlyFile = (file, course = null) =>
+  canViewFile(file) && !canDownloadFile(file, course) && !canPrintFile(file, course);
+
+export const getFilePermissions = (file, course = null) => {
+  const canSupportPrint = supportsDirectPrintFormat(file);
+  const allowView = canViewFile(file);
+  const allowDownload = canDownloadFile(file, course);
+  const allowPrint = canPrintFile(file, course);
+  return {
+    allowView,
+    allowDownload,
+    allowPrint,
+    viewOnly: allowView && !allowDownload && !allowPrint,
+    canSupportPrint
+  };
+};
+
+export const withDefaultFilePermissions = (file, course = null) => {
+  const perms = getFilePermissions(file, course);
+  return {
+    ...file,
+    allowView: perms.allowView,
+    allowDownload: perms.allowDownload,
+    allowPrint: perms.allowPrint,
+    viewOnly: perms.viewOnly,
+    esMapa: perms.allowPrint
+  };
+};
+
+export const buildUpdatedFilePermissions = (file, action, course = null) => {
+  const current = getFilePermissions(file, course);
+  let nextView = current.allowView;
+  let nextDownload = current.allowDownload;
+  let nextPrint = current.allowPrint;
+
+  if (action?.toggle === "view") {
+    nextView = !current.allowView;
+  } else if (action?.toggle === "download") {
+    nextDownload = !current.allowDownload;
+  } else if (action?.toggle === "print") {
+    if (current.canSupportPrint) {
+      nextPrint = !current.allowPrint;
+    }
+  } else {
+    if (typeof action?.allowView === "boolean") nextView = action.allowView;
+    if (typeof action?.allowDownload === "boolean") nextDownload = action.allowDownload;
+    if (typeof action?.allowPrint === "boolean") {
+      nextPrint = current.canSupportPrint ? action.allowPrint : false;
+    }
+  }
+
+  const nextViewOnly = nextView && !nextDownload && !nextPrint;
+
+  return {
+    ...file,
+    allowView: nextView,
+    allowDownload: nextDownload,
+    allowPrint: nextPrint,
+    viewOnly: nextViewOnly,
+    esMapa: nextPrint
+  };
+};
+
+export const getFilePermissionBadgeMeta = (file, course = null) => {
+  const { allowView, allowDownload, allowPrint } = getFilePermissions(file, course);
+
+  if (allowView && allowDownload && allowPrint) {
+    return {
+      label: "Ver · Descargar · Imprimir",
+      shortLabel: "Ver + Descargar + Imprimir",
+      badgeClass: "bg-indigo-50 text-indigo-700 border-indigo-200"
+    };
+  }
+  if (allowView && allowDownload) {
+    return {
+      label: "Ver · Descargar",
+      shortLabel: "Ver + Descargar",
+      badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200"
+    };
+  }
+  if (allowView && allowPrint) {
+    return {
+      label: "Ver · Imprimir",
+      shortLabel: "Ver + Imprimir",
+      badgeClass: "bg-sky-50 text-sky-700 border-sky-200"
+    };
+  }
+  if (allowView) {
+    return {
+      label: "Solo ver en web",
+      shortLabel: "Solo ver",
+      badgeClass: "bg-amber-50 text-amber-800 border-amber-200"
+    };
+  }
+  if (allowDownload && allowPrint) {
+    return {
+      label: "Descargar · Imprimir",
+      shortLabel: "Descargar + Imprimir",
+      badgeClass: "bg-indigo-50 text-indigo-700 border-indigo-200"
+    };
+  }
+  if (allowDownload) {
+    return {
+      label: "Solo descargar",
+      shortLabel: "Descargable",
+      badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200"
+    };
+  }
+  if (allowPrint) {
+    return {
+      label: "Solo imprimir",
+      shortLabel: "Imprimible",
+      badgeClass: "bg-sky-50 text-sky-700 border-sky-200"
+    };
+  }
+  return {
+    label: "Sin acceso",
+    shortLabel: "Bloqueado",
+    badgeClass: "bg-neutral-100 text-neutral-600 border-neutral-200"
+  };
+};
+
+export const summarizeCourseFilePermissions = (files = [], course = null) => {
+  const list = Array.isArray(files) ? files : [];
+  let viewable = 0;
+  let downloadable = 0;
+  let printable = 0;
+  let viewOnly = 0;
+
+  list.forEach((file) => {
+    const perms = getFilePermissions(file, course);
+    if (perms.allowView) viewable += 1;
+    if (perms.allowDownload) downloadable += 1;
+    if (perms.allowPrint) printable += 1;
+    if (perms.viewOnly) viewOnly += 1;
+  });
+
+  return {
+    total: list.length,
+    viewable,
+    downloadable,
+    printable,
+    viewOnly
+  };
 };
