@@ -21,12 +21,17 @@ import {
   FiUsers,
   FiAward,
   FiEdit3,
-  FiVolume2
+  FiVolume2,
+  FiPrinter
 } from "react-icons/fi";
 import { motion, AnimatePresence } from "framer-motion";
 import CategoryManager from "../../../components/admin/CategoryManager";
 import CoverImageCropModal from "../../../components/admin/CoverImageCropModal";
 import MisCursos from "../../MisCursos/MisCursos";
+import {
+  isPrintableMapFile,
+  supportsDirectPrintFormat
+} from "../../../utils/mapPrintPolicy";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 const getTodayDate = () => new Date().toISOString().split("T")[0];
@@ -203,6 +208,14 @@ const detectFileMetadata = (fileName = "", mime = "") => {
       fileType: "audio/mp3"
     };
   }
+  if (["png", "jpg", "jpeg", "webp", "gif", "svg"].includes(ext) || mime.startsWith("image/")) {
+    return {
+      badge: "IMAGEN",
+      badgeColor: "bg-sky-50 text-sky-700 border-sky-200",
+      icon: "🗺️",
+      fileType: mime || `image/${ext === "jpg" ? "jpeg" : ext || "png"}`
+    };
+  }
   return {
     badge: ext ? ext.toUpperCase() : "ARCHIVO",
     badgeColor: "bg-[#F3F2EE] text-neutral-700 border-[#ECECE6]",
@@ -351,7 +364,8 @@ const CourseInteractivePreviewModal = ({ producto, onClose }) => {
         const fileName = file.name || file.nombre || `Material de Estudio ${idx + 1}`;
         const isVideo = file.fileType?.includes("video") || fileName.toLowerCase().endsWith(".mp4");
         const isAudio = file.fileType?.includes("audio") || fileName.toLowerCase().endsWith(".mp3");
-        const isWord = /\.(docx?|rtf)$/i.test(fileName) || String(file.fileType || "").includes("word") || file.badge === "WORD";
+        const isPrintableMap = isPrintableMapFile(file, producto);
+        const isWord = !isPrintableMap && (/\.(docx?|rtf)$/i.test(fileName) || String(file.fileType || "").includes("word") || file.badge === "WORD");
         const isPpt = /\.(pptx?)$/i.test(fileName) || String(file.fileType || "").includes("presentation") || file.badge === "POWERPOINT";
 
         list.push({
@@ -363,14 +377,16 @@ const CourseInteractivePreviewModal = ({ producto, onClose }) => {
             ? "Práctica de Listening Nativo (Solo Web)"
             : isWord
             ? "Documento Word Editable (Descargable)"
+            : isPrintableMap
+            ? "Mapa Visual Imprimible (Sin Descarga)"
             : isPpt
             ? "Presentación Interactiva (Solo Web)"
             : "Guía PDF Digital de Estudio (Solo Web)",
           content: `Material oficial del curso '${producto?.nombre || "EnglishBloom"}'. Incluye vocabulario práctico, expresiones esenciales y ejercicios guiados.`,
           tags: [
-            isVideo ? "Video HD" : isAudio ? "Audio Listening" : isWord ? "Word Descargable" : isPpt ? "PowerPoint" : "Documento PDF",
+            isVideo ? "Video HD" : isAudio ? "Audio Listening" : isWord ? "Word Descargable" : isPrintableMap ? "Mapa Imprimible" : isPpt ? "PowerPoint" : "Documento PDF",
             "Material Oficial",
-            isWord ? "Descarga Permitida" : "Protegido Solo Web 🔒"
+            isWord ? "Descarga Permitida" : isPrintableMap ? "Solo Impresión (Sin Descarga)" : "Protegido Solo Web 🔒"
           ]
         });
       });
@@ -886,13 +902,18 @@ export default function CargaDeProductos() {
             });
           }
 
-          return {
+          const item = {
             name: file.name,
             url,
             fileType: meta.fileType,
             badge: meta.badge,
             size: sizeMB,
             _pdfBase64: pdfBase64
+          };
+          const autoPrintableMap = isPrintableMapFile(item, nuevoProducto);
+          return {
+            ...item,
+            ...(autoPrintableMap ? { allowPrint: true, esMapa: true } : {})
           };
         })
       );
@@ -1156,10 +1177,9 @@ export default function CargaDeProductos() {
     setSavingCourse(true);
     try {
       const cleanFiles = (nuevoProducto.archivosInfoproducto || []).map(({ _pdfBase64, ...rest }) => rest);
-      const scenariosToSave =
-        Array.isArray(nuevoProducto.speakingActivities) && nuevoProducto.speakingActivities.length > 0
-          ? nuevoProducto.speakingActivities
-          : DEFAULT_HTML_SCENARIOS;
+      const scenariosToSave = Array.isArray(nuevoProducto.speakingActivities)
+        ? nuevoProducto.speakingActivities
+        : [];
 
       const priceNum = Number(nuevoProducto.precioInfoproducto) || 0;
 
@@ -1780,7 +1800,7 @@ export default function CargaDeProductos() {
                   ref={courseFilesInputRef}
                   type="file"
                   multiple
-                  accept=".pdf,.ppt,.pptx,.doc,.docx,.mp4,.mp3,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                  accept=".pdf,.ppt,.pptx,.doc,.docx,.mp4,.mp3,.png,.jpg,.jpeg,.webp,image/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation"
                   onChange={handleUploadCourseFiles}
                   className="hidden"
                 />
@@ -1822,11 +1842,13 @@ export default function CargaDeProductos() {
                     {nuevoProducto.archivosInfoproducto.map((archivo, idx) => {
                       const meta = detectFileMetadata(archivo.name, archivo.fileType);
                       const isPdf = meta.badge === "PDF";
+                      const canTogglePrint = supportsDirectPrintFormat(archivo);
+                      const isMapPrintable = isPrintableMapFile(archivo, nuevoProducto);
 
                       return (
                         <div
                           key={idx}
-                          className="p-4 rounded-2xl bg-white border border-[#ECECE6] shadow-xs flex items-center justify-between gap-3"
+                          className="p-4 rounded-2xl bg-white border border-[#ECECE6] shadow-xs flex items-center justify-between gap-3 flex-wrap"
                         >
                           <div className="flex items-center gap-3 min-w-0">
                             <div className="w-10 h-10 rounded-xl bg-[#FAF9F6] border border-[#ECECE6] flex items-center justify-center text-lg shrink-0">
@@ -1836,12 +1858,17 @@ export default function CargaDeProductos() {
                               <p className="text-xs font-medium text-neutral-900 truncate">
                                 {archivo.name}
                               </p>
-                              <div className="flex items-center gap-2 mt-1">
+                              <div className="flex items-center gap-2 mt-1 flex-wrap">
                                 <span
                                   className={`text-xs font-medium px-2 py-0.5 rounded-xl border ${meta.badgeColor}`}
                                 >
                                   {meta.badge}
                                 </span>
+                                {isMapPrintable && (
+                                  <span className="text-[11px] font-medium px-2 py-0.5 rounded-xl border bg-sky-50 text-sky-700 border-sky-200">
+                                    Mapa Imprimible · Sin descarga
+                                  </span>
+                                )}
                                 {archivo.size && (
                                   <span className="text-xs text-neutral-500">
                                     {archivo.size}
@@ -1851,7 +1878,35 @@ export default function CargaDeProductos() {
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                            {canTogglePrint && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setNuevoProducto((prev) => ({
+                                    ...prev,
+                                    archivosInfoproducto: prev.archivosInfoproducto.map((item, i) =>
+                                      i === idx
+                                        ? {
+                                            ...item,
+                                            allowPrint: !isMapPrintable,
+                                            esMapa: !isMapPrintable
+                                          }
+                                        : item
+                                    )
+                                  }))
+                                }
+                                className={`h-9 px-3 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-1.5 border transition-colors ${
+                                  isMapPrintable
+                                    ? "bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100"
+                                    : "bg-white text-neutral-600 border-[#E2E2DC] hover:bg-[#FAF9F6]"
+                                }`}
+                                title="Permitir impresión directa sin descarga (Mapas / Grammar Maps)"
+                              >
+                                <FiPrinter className="w-3.5 h-3.5" />
+                                <span>{isMapPrintable ? "Imprimible" : "Permitir imprimir"}</span>
+                              </button>
+                            )}
                             {isPdf && archivo._pdfBase64 && (
                               <button
                                 type="button"

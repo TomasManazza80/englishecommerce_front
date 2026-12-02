@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useContext } from 'react';
 import axios from 'axios';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FiArrowLeft, FiFolder } from 'react-icons/fi';
+import { FiArrowLeft, FiFolder, FiMic, FiVolume2, FiRefreshCw } from 'react-icons/fi';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { Add } from '../store/redux/cart/CartAction';
@@ -106,6 +106,7 @@ const StudentPronunciation = () => {
     const [activityStartTime, setActivityStartTime] = useState(null);
     const [isActivityFinished, setIsActivityFinished] = useState(false);
     const [activityStats, setActivityStats] = useState(null);
+    const [activityAiSummary, setActivityAiSummary] = useState({ loading: false, data: null, error: null });
 
     const handleSelectActivity = (activity) => {
         setSelectedActivity(activity);
@@ -122,6 +123,7 @@ const StudentPronunciation = () => {
             setActivityStartTime(Date.now());
             setIsActivityFinished(false);
             setActivityStats(null);
+            setActivityAiSummary({ loading: false, data: null, error: null });
             setResults({});
             setListenedSentences({});
 
@@ -198,6 +200,70 @@ const StudentPronunciation = () => {
         }
     };
 
+    const fetchActivitySummary = async (stepsList, resMap, activityObj) => {
+        const attempts = (stepsList || [])
+            .map((st, idx) => {
+                const senRes = resMap?.[st.task.id]?.[st.sentenceIndex];
+                if (!senRes?.evaluation) return null;
+                const evalObj = senRes.evaluation;
+                const score = Number(evalObj.score || 0);
+                const subScore = Math.min(25, Math.max(0, Math.round(score / 4)));
+                const isOpen = st.task.task_type === 'open_question';
+                const pronWords = Array.isArray(evalObj.errors)
+                    ? evalObj.errors
+                        .map((e) => (typeof e === 'string' ? e : e?.word))
+                        .filter(Boolean)
+                        .join(', ')
+                    : '';
+                const grammarErrors = Array.isArray(evalObj.mistakes)
+                    ? evalObj.mistakes.map((m) =>
+                        typeof m === 'string'
+                            ? { incorrect: '', correct: '', rule_es: m }
+                            : { incorrect: m?.incorrect || '', correct: m?.correct || '', rule_es: m?.reason || m?.rule_es || '' }
+                    )
+                    : [];
+
+                return {
+                    questionIndex: idx + 1,
+                    question: isOpen ? st.task.instruction : st.sentence,
+                    vocab: Array.isArray(st.task.useful_words) ? st.task.useful_words : [],
+                    total: score,
+                    transcribed_text: senRes.attempt?.transcribed_text || '',
+                    relevance: { score: subScore, comment_es: evalObj.feedback_text || '' },
+                    grammar: { score: subScore, comment_es: isOpen ? (evalObj.feedback_text || '') : '' },
+                    vocabulary: { score: subScore, comment_es: '' },
+                    pronunciation: {
+                        score: subScore,
+                        comment_es: !isOpen ? (evalObj.feedback_text || '') : '',
+                        specific_words: pronWords
+                    },
+                    grammar_errors: grammarErrors,
+                    correction_en: !isOpen ? st.sentence : '',
+                    pron_tip_es: evalObj.feedback_text || ''
+                };
+            })
+            .filter(Boolean);
+
+        if (attempts.length === 0) return;
+
+        setActivityAiSummary({ loading: true, data: null, error: null });
+        try {
+            const res = await axios.post(`${API_URL}/api/pronunciation/summarize-scenario`, {
+                courseName: courseName || activityObj?.title || 'Pronunciation Practice',
+                scenarioTitle: activityObj?.title || 'Speaking Activity',
+                attempts
+            });
+            setActivityAiSummary({ loading: false, data: res.data, error: null });
+        } catch (err) {
+            console.error('Activity summary error:', err?.response?.data || err);
+            setActivityAiSummary({
+                loading: false,
+                data: null,
+                error: 'No se pudo generar la síntesis adicional con IA, pero aquí tienes el detalle completo por paso.'
+            });
+        }
+    };
+
     const handleNextStep = async () => {
         if (currentStepIndex < activitySteps.length - 1) {
             setCurrentStepIndex(prev => prev + 1);
@@ -220,6 +286,8 @@ const StudentPronunciation = () => {
             setActiveStickmanLocation('floating');
             setMascotMood('dancing');
             setCompanionContext({ message: "¡Excelente! Has terminado la actividad.", animation: "dancing" });
+
+            fetchActivitySummary(activitySteps, results, selectedActivity);
 
             try {
                 await axios.post(`${API_URL}/api/pronunciation/activity-complete`, {
@@ -327,15 +395,22 @@ const StudentPronunciation = () => {
         
         // Fetch contextual message
         const sentencesArray = Array.isArray(task.expected_text) ? task.expected_text : [task.expected_text];
-        const sentence = sentencesArray[sentenceIndex];
-        axios.post(`${API_URL}/api/pronunciation/companion-context`, { text: sentence })
-            .then(res => {
-                setCompanionContext(res.data);
-                if (res.data.animation) {
-                    setMascotMood(res.data.animation);
-                }
+        const sentence = (task.task_type === 'open_question' ? task.instruction : sentencesArray[sentenceIndex]) || task.instruction || task.title || "";
+        if (sentence) {
+            axios.post(`${API_URL}/api/pronunciation/companion-context`, {
+                text: sentence,
+                activityTitle: selectedActivity?.title || "",
+                taskTitle: task.title || "",
+                taskType: task.task_type || "pronunciation"
             })
-            .catch(err => console.error("Failed to fetch companion context", err));
+                .then(res => {
+                    setCompanionContext(res.data);
+                    if (res.data.animation) {
+                        setMascotMood(res.data.animation);
+                    }
+                })
+                .catch(err => console.error("Failed to fetch companion context", err));
+        }
         
         if (activeStickmanLocation !== `${task.id}-${sentenceIndex}`) {
             setMascotMood('walking');
@@ -415,7 +490,8 @@ const StudentPronunciation = () => {
                 sentence_index: sentenceIndex,
                 student_id: null,
                 user_email: userEmail,
-                has_listened: hasListened
+                has_listened: hasListened,
+                courseName: selectedActivity?.title || ""
             });
             
             setResults(prev => ({
@@ -512,36 +588,398 @@ const StudentPronunciation = () => {
 
     const renderActiveStep = () => {
         if (isActivityFinished) {
+            const stepSummaries = activitySteps.map((st, idx) => {
+                const senRes = results[st.task.id]?.[st.sentenceIndex];
+                const evalObj = senRes?.evaluation || null;
+                const isOpen = st.task.task_type === 'open_question';
+                const prompt = isOpen ? st.task.instruction : st.sentence;
+                const useful = Array.isArray(st.task.useful_words) ? st.task.useful_words : [];
+                const used = Array.isArray(evalObj?.used_words) ? evalObj.used_words : [];
+                const missed = useful.filter((w) => !used.some((u) => String(u).toLowerCase() === String(w).toLowerCase()));
+                return {
+                    idx,
+                    stepNum: idx + 1,
+                    isOpen,
+                    prompt,
+                    sentence: st.sentence,
+                    score: evalObj?.score ?? null,
+                    transcribed: senRes?.attempt?.transcribed_text || '',
+                    feedback: evalObj?.feedback_text || evalObj?.companionMessage || '',
+                    errors: Array.isArray(evalObj?.errors) ? evalObj.errors : [],
+                    mistakes: Array.isArray(evalObj?.mistakes) ? evalObj.mistakes : [],
+                    used,
+                    missed
+                };
+            });
+
+            const pronErrorMap = new Map();
+            stepSummaries.forEach((st) => {
+                st.errors.forEach((err) => {
+                    const word = typeof err === 'string' ? err : err?.word;
+                    const reason = typeof err === 'string' ? 'Escucha la pronunciación modelo y repítela en voz alta.' : err?.reason || '';
+                    const cleanWord = String(word || '').trim();
+                    if (cleanWord && !pronErrorMap.has(cleanWord.toLowerCase())) {
+                        pronErrorMap.set(cleanWord.toLowerCase(), { word: cleanWord, phonetic_tip_es: reason });
+                    }
+                });
+            });
+
+            const localGrammarMistakes = [];
+            stepSummaries.forEach((st) => {
+                st.mistakes.forEach((m) => {
+                    const text = typeof m === 'string' ? m : `${m?.incorrect || ''} ${m?.correct ? `→ ${m.correct}` : ''} ${m?.reason || ''}`.trim();
+                    if (text) {
+                        localGrammarMistakes.push({
+                            question_ref: `Paso ${st.stepNum}`,
+                            incorrect: typeof m === 'object' ? m?.incorrect || '' : '',
+                            correct: typeof m === 'object' ? m?.correct || '' : '',
+                            rule_es: typeof m === 'string' ? m : m?.reason || m?.rule_es || text
+                        });
+                    }
+                });
+            });
+
+            const usedVocabSet = new Set();
+            const missedVocabSet = new Set();
+            stepSummaries.forEach((st) => {
+                st.used.forEach((w) => usedVocabSet.add(w));
+                st.missed.forEach((w) => missedVocabSet.add(w));
+            });
+            const usedVocabList = Array.from(usedVocabSet);
+            const missedVocabList = Array.from(missedVocabSet).filter(
+                (w) => !usedVocabList.some((u) => String(u).toLowerCase() === String(w).toLowerCase())
+            );
+
+            const aiData = activityAiSummary.data;
+            const mergedPronList = [];
+            const seenPron = new Set();
+            (aiData?.pronunciation_focus || []).forEach((p) => {
+                const w = String(p?.word || '').trim();
+                if (w && !seenPron.has(w.toLowerCase())) {
+                    seenPron.add(w.toLowerCase());
+                    mergedPronList.push({ word: w, phonetic_tip_es: p.phonetic_tip_es || '' });
+                }
+            });
+            Array.from(pronErrorMap.values()).forEach((p) => {
+                if (!seenPron.has(p.word.toLowerCase())) {
+                    seenPron.add(p.word.toLowerCase());
+                    mergedPronList.push(p);
+                }
+            });
+
+            const finalGrammarList = aiData?.grammar_issues?.length ? aiData.grammar_issues : localGrammarMistakes;
+            const finalVocabUpgrades = aiData?.vocabulary_upgrades || [];
+            const finalActionPlan = aiData?.action_plan_es?.length
+                ? aiData.action_plan_es
+                : [
+                    mergedPronList.length > 0
+                        ? `Practica escuchando y repitiendo las palabras con error de pronunciación: ${mergedPronList.slice(0, 3).map((p) => `"${p.word}"`).join(', ')}.`
+                        : 'Escucha nuevamente las oraciones modelo y enfócate en el ritmo y la entonación.',
+                    finalGrammarList.length > 0
+                        ? `Corrige las estructuras señaladas antes de volver a grabar (${finalGrammarList[0].correct || finalGrammarList[0].rule_es}).`
+                        : 'Mantén frases completas y claras conectando tus ideas con naturalidad.',
+                    missedVocabList.length > 0
+                        ? `Incorpora las palabras clave pendientes en tu próximo intento: ${missedVocabList.slice(0, 3).join(', ')}.`
+                        : 'Repite los pasos con menor puntaje hasta superar el 85% en cada uno.'
+                ];
+
+            const avgVal = activityStats?.average ?? 0;
+            const badgeText = avgVal >= 85 ? '🏆 ¡Excelente desempeño!' : avgVal >= 70 ? '🌟 ¡Muy buen trabajo!' : avgVal >= 55 ? '👏 Buen avance, sigue puliendo' : '💪 Sigue practicando paso a paso';
+
             return (
-                <div className="fixed inset-0 z-50 bg-[#0c0d12] flex flex-col items-center justify-center p-6 relative overflow-hidden font-sans">
-                    <div className="absolute inset-0 pointer-events-none overflow-hidden">
-                        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] h-[300px] bg-slate-500/10 blur-[120px] rounded-full transform -rotate-12"></div>
+                <div className="fixed inset-0 z-50 bg-[#0c0d12] overflow-y-auto px-4 sm:px-6 py-10 font-sans">
+                    <div className="fixed inset-0 pointer-events-none overflow-hidden">
+                        <div className="absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] h-[300px] bg-purple-500/10 blur-[120px] rounded-full transform -rotate-12"></div>
                     </div>
-                    <div className="relative z-10 flex flex-col items-center">
-                        <h2 className="text-4xl md:text-5xl font-black text-white mb-16 uppercase tracking-tighter">COMPLETED</h2>
-                        <div className="flex justify-center gap-16 mb-20 text-white/70 text-center">
-                            <div>
-                                <p className="text-xs uppercase tracking-widest mb-3 font-normal text-white/40">TIME</p>
-                                <p className="text-3xl font-light text-white">
-                                    {Math.floor(activityStats.time / 60000)}:
-                                    {String(Math.floor((activityStats.time % 60000) / 1000)).padStart(2, '0')}
-                                </p>
-                            </div>
-                            <div>
-                                <p className="text-xs uppercase tracking-widest mb-3 font-normal text-white/40">AVG SCORE</p>
-                                <p className="text-3xl font-light text-white">{activityStats.average}%</p>
+
+                    <div className="relative z-10 max-w-3xl mx-auto flex flex-col gap-6 pb-12">
+                        {/* Header & Main Score */}
+                        <div className="rounded-3xl bg-[#141622]/90 border border-white/10 p-6 sm:p-8 text-center backdrop-blur-md">
+                            <p className="text-[11px] uppercase tracking-[0.25em] text-purple-300 font-bold mb-2">
+                                {selectedActivity?.title || 'REPORTE FINAL'}
+                            </p>
+                            <h2 className="text-3xl sm:text-4xl font-black text-white uppercase tracking-tight mb-2">
+                                REPORTE DE RESULTADOS
+                            </h2>
+                            <p className="text-xs text-white/60 mb-6">{badgeText}</p>
+
+                            <div className="grid grid-cols-3 gap-4 max-w-md mx-auto pt-4 border-t border-white/10">
+                                <div>
+                                    <p className="text-[10px] uppercase tracking-widest mb-1 text-white/40">PUNTAJE</p>
+                                    <p className="text-3xl font-black text-purple-300">{avgVal}%</p>
+                                </div>
+                                <div>
+                                    <p className="text-[10px] uppercase tracking-widest mb-1 text-white/40">TIEMPO</p>
+                                    <p className="text-3xl font-light text-white">
+                                        {Math.floor((activityStats?.time || 0) / 60000)}:
+                                        {String(Math.floor(((activityStats?.time || 0) % 60000) / 1000)).padStart(2, '0')}
+                                    </p>
+                                </div>
+                                <div>
+                                    <p className="text-[10px] uppercase tracking-widest mb-1 text-white/40">PASOS</p>
+                                    <p className="text-3xl font-light text-white">
+                                        {stepSummaries.filter((s) => s.score !== null).length}/{stepSummaries.length}
+                                    </p>
+                                </div>
                             </div>
                         </div>
-                        <button 
-                            onClick={() => handleSelectActivity(null)}
-                            className="border border-white/20 text-white px-10 py-4 rounded-full text-xs font-bold uppercase tracking-widest hover:bg-white/5 transition-colors"
-                        >
-                            RETURN
-                        </button>
-                    </div>
-                    <div className="absolute bottom-8 left-0 w-full text-center flex items-center justify-center gap-2 text-white/30">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="2" x2="12" y2="22"></line><line x1="2" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"></line><line x1="4.93" y1="19.07" x2="19.07" y2="4.93"></line></svg>
-                        <span className="text-sm font-normal tracking-widest">empty.</span>
+
+                        {/* AI Coaching Summary */}
+                        {activityAiSummary.loading && (
+                            <div className="rounded-2xl bg-purple-500/10 border border-purple-400/25 p-4 flex items-center gap-3">
+                                <div className="w-5 h-5 border-2 border-purple-300/30 border-t-purple-300 rounded-full animate-spin shrink-0"></div>
+                                <p className="text-xs text-white/80">
+                                    Generando diagnóstico completo de pronunciación, gramática y plan de mejora con IA…
+                                </p>
+                            </div>
+                        )}
+
+                        {activityAiSummary.error && !activityAiSummary.loading && (
+                            <div className="rounded-2xl bg-white/5 border border-white/10 p-4 flex items-center justify-between gap-3 flex-wrap">
+                                <span className="text-xs text-white/70">{activityAiSummary.error}</span>
+                                <button
+                                    type="button"
+                                    onClick={() => fetchActivitySummary(activitySteps, results, selectedActivity)}
+                                    className="px-3.5 py-1.5 rounded-full bg-purple-500/25 hover:bg-purple-500/40 text-purple-200 border border-purple-400/30 text-xs font-bold transition-colors"
+                                >
+                                    Reintentar síntesis IA
+                                </button>
+                            </div>
+                        )}
+
+                        {aiData?.executive_summary_es && (
+                            <div className="rounded-2xl bg-[#141622]/90 border border-purple-400/30 p-5 space-y-3">
+                                <p className="text-[10px] uppercase tracking-[0.2em] text-purple-300 font-bold">
+                                    DIAGNÓSTICO PERSONALIZADO
+                                </p>
+                                <p className="text-sm text-white/90 leading-relaxed">{aiData.executive_summary_es}</p>
+                                {aiData.strengths_es?.length > 0 && (
+                                    <div className="pt-3 border-t border-white/10">
+                                        <p className="text-[10px] uppercase tracking-wider text-emerald-300 font-bold mb-1.5">
+                                            Fortalezas destacadas
+                                        </p>
+                                        <ul className="space-y-1">
+                                            {aiData.strengths_es.map((s, idx) => (
+                                                <li key={idx} className="text-xs text-emerald-100/85 flex items-start gap-2">
+                                                    <span className="text-emerald-300">✓</span>
+                                                    <span>{s}</span>
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {/* Pronunciation Focus */}
+                        <div className="rounded-2xl bg-[#141622]/90 border border-white/10 p-5 space-y-3">
+                            <p className="text-[10px] uppercase tracking-[0.2em] text-pink-300 font-bold">
+                                PRONUNCIACIÓN A MEJORAR (TOCA PARA ESCUCHAR)
+                            </p>
+                            {mergedPronList.length > 0 ? (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                    {mergedPronList.map((item, idx) => (
+                                        <div key={idx} className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-1.5">
+                                            <button
+                                                type="button"
+                                                onClick={() => playWord(item.word)}
+                                                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-500/20 hover:bg-purple-500/35 border border-purple-400/35 text-xs font-bold text-white transition-colors"
+                                            >
+                                                <FiVolume2 className="text-purple-300" />
+                                                <span>{item.word}</span>
+                                            </button>
+                                            {item.phonetic_tip_es && (
+                                                <p className="text-xs text-white/70 leading-relaxed">{item.phonetic_tip_es}</p>
+                                            )}
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : (
+                                <p className="text-xs text-emerald-200/90">
+                                    ✓ ¡Muy buena claridad de pronunciación! No se detectaron palabras críticas con error.
+                                </p>
+                            )}
+                        </div>
+
+                        {/* Grammar Errors & Corrections */}
+                        <div className="rounded-2xl bg-[#141622]/90 border border-white/10 p-5 space-y-3">
+                            <p className="text-[10px] uppercase tracking-[0.2em] text-amber-300 font-bold">
+                                ERRORES GRAMATICALES Y CORRECCIONES
+                            </p>
+                            {finalGrammarList.length > 0 ? (
+                                <div className="space-y-2.5">
+                                    {finalGrammarList.map((g, idx) => (
+                                        <div key={idx} className="rounded-xl bg-white/5 border border-white/10 p-3.5 space-y-1.5">
+                                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                                                {g.question_ref && (
+                                                    <span className="px-2 py-0.5 rounded bg-purple-500/20 text-purple-200 text-[10px] font-bold uppercase">
+                                                        {g.question_ref}
+                                                    </span>
+                                                )}
+                                                {g.incorrect && (
+                                                    <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 line-through">
+                                                        {g.incorrect}
+                                                    </span>
+                                                )}
+                                                {g.incorrect && g.correct && <span className="text-white/40">→</span>}
+                                                {g.correct && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => playWord(g.correct)}
+                                                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 font-semibold transition-colors"
+                                                    >
+                                                        <span>{g.correct}</span>
+                                                        <FiVolume2 />
+                                                    </button>
+                                                )}
+                                            </div>
+                                            {g.rule_es && <p className="text-xs text-white/75 leading-relaxed">{g.rule_es}</p>}
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : (
+                                <p className="text-xs text-emerald-200/90">
+                                    ✓ No se detectaron errores gramaticales relevantes en tus respuestas.
+                                </p>
+                            )}
+                        </div>
+
+                        {/* Vocabulary Usage & Upgrades */}
+                        {(usedVocabList.length > 0 || missedVocabList.length > 0 || finalVocabUpgrades.length > 0) && (
+                            <div className="rounded-2xl bg-[#141622]/90 border border-white/10 p-5 space-y-3">
+                                <p className="text-[10px] uppercase tracking-[0.2em] text-sky-300 font-bold">
+                                    VOCABULARIO Y EXPRESIONES
+                                </p>
+                                {usedVocabList.length > 0 && (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="text-[10px] uppercase text-emerald-300 font-bold mr-1">Usaste:</span>
+                                        {usedVocabList.map((w, i) => (
+                                            <span key={i} className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-xs text-emerald-200">
+                                                ✓ {w}
+                                            </span>
+                                        ))}
+                                    </div>
+                                )}
+                                {missedVocabList.length > 0 && (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="text-[10px] uppercase text-amber-300 font-bold mr-1">Por incorporar:</span>
+                                        {missedVocabList.map((w, i) => (
+                                            <button
+                                                key={i}
+                                                type="button"
+                                                onClick={() => playWord(w)}
+                                                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-xs text-amber-200 transition-colors"
+                                            >
+                                                <span>{w}</span>
+                                                <FiVolume2 className="text-[11px]" />
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                                {finalVocabUpgrades.length > 0 && (
+                                    <div className="space-y-2 pt-2 border-t border-white/10">
+                                        {finalVocabUpgrades.map((v, idx) => (
+                                            <div key={idx} className="rounded-xl bg-white/5 border border-white/10 p-3 space-y-1 text-xs">
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    {v.basic_or_missing && <span className="text-white/50">{v.basic_or_missing}</span>}
+                                                    {v.basic_or_missing && v.upgrade_en && <span className="text-white/30">→</span>}
+                                                    {v.upgrade_en && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => playWord(v.upgrade_en)}
+                                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/20 text-sky-200 font-bold"
+                                                        >
+                                                            <span>{v.upgrade_en}</span>
+                                                            <FiVolume2 />
+                                                        </button>
+                                                    )}
+                                                </div>
+                                                {v.example_en && (
+                                                    <p className="text-white/85 italic">&ldquo;{v.example_en}&rdquo;</p>
+                                                )}
+                                                {v.tip_es && <p className="text-white/60">{v.tip_es}</p>}
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {/* Action Plan */}
+                        {finalActionPlan.length > 0 && (
+                            <div className="rounded-2xl bg-purple-500/10 border border-purple-400/30 p-5 space-y-2.5">
+                                <p className="text-[10px] uppercase tracking-[0.2em] text-purple-300 font-bold">
+                                    PLAN DE MEJORA PARA TU PRÓXIMO INTENTO
+                                </p>
+                                <ol className="space-y-2">
+                                    {finalActionPlan.map((stepTxt, idx) => (
+                                        <li key={idx} className="text-xs sm:text-sm text-white/90 flex items-start gap-2.5">
+                                            <span className="w-5 h-5 rounded-full bg-purple-500 text-white text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                                                {idx + 1}
+                                            </span>
+                                            <span>{stepTxt}</span>
+                                        </li>
+                                    ))}
+                                </ol>
+                            </div>
+                        )}
+
+                        {/* Step-by-Step Breakdown */}
+                        <div className="rounded-2xl bg-[#141622]/90 border border-white/10 p-5 space-y-3">
+                            <p className="text-[10px] uppercase tracking-[0.2em] text-white/50 font-bold">
+                                DETALLE PASO A PASO
+                            </p>
+                            <div className="space-y-2.5">
+                                {stepSummaries.map((st) => (
+                                    <div key={st.idx} className="rounded-xl bg-white/5 border border-white/10 p-3.5 space-y-1.5">
+                                        <div className="flex items-start justify-between gap-3">
+                                            <div className="flex items-start gap-2 flex-1">
+                                                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white/10 text-white/70 shrink-0 mt-0.5">
+                                                    #{st.stepNum}
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => playWord(st.prompt)}
+                                                    className="text-left text-xs sm:text-sm font-semibold text-white hover:text-purple-200 transition-colors flex items-center gap-1.5"
+                                                    title="Escuchar consigna / oración"
+                                                >
+                                                    <span>{st.prompt}</span>
+                                                    <FiVolume2 className="shrink-0 text-purple-300" />
+                                                </button>
+                                            </div>
+                                            <span className={`text-sm font-black shrink-0 ${st.score === null ? 'text-white/30' : st.score >= 80 ? 'text-emerald-300' : st.score >= 60 ? 'text-amber-300' : 'text-rose-300'}`}>
+                                                {st.score !== null ? `${st.score}%` : '—'}
+                                            </span>
+                                        </div>
+                                        {st.transcribed && (
+                                            <p className="text-xs text-white/60 italic">Dijiste: &ldquo;{st.transcribed}&rdquo;</p>
+                                        )}
+                                        {st.feedback && (
+                                            <p className="text-xs text-white/80 leading-relaxed">{st.feedback}</p>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+
+                        {/* Actions */}
+                        <div className="flex justify-center gap-4 flex-wrap pt-2">
+                            <button
+                                type="button"
+                                onClick={() => handleSelectActivity(selectedActivity)}
+                                className="inline-flex items-center gap-2 bg-purple-600 hover:bg-purple-500 text-white px-8 py-3.5 rounded-full text-xs font-bold uppercase tracking-widest transition-colors"
+                            >
+                                <FiRefreshCw />
+                                <span>PRACTICAR DE NUEVO</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => handleSelectActivity(null)}
+                                className="border border-white/20 text-white px-10 py-3.5 rounded-full text-xs font-bold uppercase tracking-widest hover:bg-white/5 transition-colors"
+                            >
+                                VOLVER
+                            </button>
+                        </div>
                     </div>
                 </div>
             );
@@ -629,9 +1067,7 @@ const StudentPronunciation = () => {
                             </div>
                             
                             <p className="text-white/90 text-lg md:text-xl font-light leading-relaxed mb-8">
-                                {task.task_type === 'open_question' 
-                                    ? sentenceResult.evaluation.feedback_text 
-                                    : sentenceResult.evaluation.companionMessage}
+                                {sentenceResult.evaluation.feedback_text || sentenceResult.evaluation.companionMessage}
                             </p>
 
                             {(task.task_type === 'open_question' ? sentenceResult.evaluation.mistakes : sentenceResult.evaluation.errors)?.length > 0 && (

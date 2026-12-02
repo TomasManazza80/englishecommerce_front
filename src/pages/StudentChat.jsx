@@ -9,9 +9,76 @@ const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 const StudentChat = () => {
     const location = useLocation();
     const navigate = useNavigate();
-    const { speakingActivities = [], courseName = "English Speaking Practice", courseInfo = "" } = location.state || {};
-    
-    const [activeQuestion, setActiveQuestion] = useState(null);
+    const {
+        courseId = null,
+        speakingActivities = [],
+        courseName = "English Speaking Practice",
+        courseCategory = "",
+        courseLevel = "",
+        courseAudience = "estudiantes",
+        courseInfo = "",
+        courseFiles = [],
+        activeScenario: initialActiveScenario = null,
+        activeQuestion: initialActiveQuestion = null
+    } = location.state || {};
+
+    const selectableQuestions = React.useMemo(() => {
+        const list = [];
+        (Array.isArray(speakingActivities) ? speakingActivities : []).forEach((act, sIdx) => {
+            if (typeof act === "string" && act.trim()) {
+                list.push({
+                    id: `str-${sIdx}`,
+                    question: act.trim(),
+                    scenario: { num: String(sIdx + 1).padStart(2, "0"), title: courseName, topics: [], hint: "", vocab: [] }
+                });
+            } else if (act && typeof act === "object") {
+                if (Array.isArray(act.questions) && act.questions.length > 0) {
+                    act.questions.forEach((qItem, qIdx) => {
+                        const qText = typeof qItem === "string" ? qItem : qItem?.q || qItem?.prompt || "";
+                        if (qText.trim()) {
+                            list.push({
+                                id: `sc-${sIdx}-q-${qIdx}`,
+                                question: qText.trim(),
+                                scenarioLabel: `${act.emoji ? `${act.emoji} ` : ""}${act.title || `Escenario ${sIdx + 1}`}`,
+                                scenario: {
+                                    num: act.num || String(sIdx + 1).padStart(2, "0"),
+                                    title: act.title || `Scenario ${sIdx + 1}`,
+                                    topics: Array.isArray(act.topics) ? act.topics : [],
+                                    hint: typeof qItem === "object" ? qItem.hint || "" : "",
+                                    vocab: typeof qItem === "object" && Array.isArray(qItem.vocab) ? qItem.vocab : []
+                                }
+                            });
+                        }
+                    });
+                } else {
+                    const fallbackText = act.prompt || act.title || "";
+                    if (fallbackText.trim()) {
+                        list.push({
+                            id: `obj-${sIdx}`,
+                            question: fallbackText.trim(),
+                            scenario: {
+                                num: act.num || String(sIdx + 1).padStart(2, "0"),
+                                title: act.title || courseName,
+                                topics: Array.isArray(act.topics) ? act.topics : [],
+                                hint: act.hint || "",
+                                vocab: Array.isArray(act.vocab) ? act.vocab : []
+                            }
+                        });
+                    }
+                }
+            }
+        });
+        return list;
+    }, [speakingActivities, courseName]);
+
+    const [activeQuestion, setActiveQuestion] = useState(
+        typeof initialActiveQuestion === "string" && initialActiveQuestion.trim()
+            ? initialActiveQuestion.trim()
+            : selectableQuestions[0]?.question || null
+    );
+    const [activeScenario, setActiveScenario] = useState(
+        initialActiveScenario || selectableQuestions[0]?.scenario || null
+    );
     const [messages, setMessages] = useState([]);
     const [input, setInput] = useState("");
     const [isTyping, setIsTyping] = useState(false);
@@ -23,6 +90,8 @@ const StudentChat = () => {
     const isAutoModeRef = useRef(false);
     const messagesRef = useRef([]);
     const inputRef = useRef("");
+    const activeQuestionRef = useRef(activeQuestion);
+    const activeScenarioRef = useRef(activeScenario);
     const token = localStorage.getItem("token");
 
     useEffect(() => {
@@ -32,6 +101,14 @@ const StudentChat = () => {
     useEffect(() => {
         inputRef.current = input;
     }, [input]);
+
+    useEffect(() => {
+        activeQuestionRef.current = activeQuestion;
+    }, [activeQuestion]);
+
+    useEffect(() => {
+        activeScenarioRef.current = activeScenario;
+    }, [activeScenario]);
 
     const audioContextRef = useRef(null);
     const activeAudioSourceRef = useRef(null);
@@ -214,19 +291,25 @@ const StudentChat = () => {
         try {
             const res = await axios.post(`${API_URL}/api/pronunciation/chat`, {
                 history: newMessages,
+                courseId,
                 courseName,
+                courseCategory,
+                courseLevel,
+                courseAudience,
                 courseInfo,
+                courseFiles,
                 speakingActivities,
-                activeQuestion
+                activeScenario: activeScenarioRef.current,
+                activeQuestion: typeof activeQuestionRef.current === "string" ? activeQuestionRef.current : ""
             }, {
-                headers: { Authorization: `Bearer ${token}` }
+                headers: token ? { Authorization: `Bearer ${token}` } : {}
             });
 
-            if (res.data) {
+            if (res.data?.reply) {
                 setMessages(prev => [...prev, {
                     role: "ai",
                     content: res.data.reply,
-                    corrections: res.data.corrections
+                    corrections: res.data.corrections || []
                 }]);
                 
                 if (isVoiceEnabledRef.current) {
@@ -243,7 +326,7 @@ const StudentChat = () => {
             console.error("Chat error:", err);
             setMessages(prev => [...prev, {
                 role: "ai",
-                content: "I'm sorry, I'm having trouble connecting right now. Please try again.",
+                content: err?.response?.data?.error || "I'm sorry, I'm having trouble connecting right now. Please try again.",
                 isError: true
             }]);
             // Restart mic on error if auto mode is on
@@ -326,34 +409,67 @@ const StudentChat = () => {
                             <FontAwesomeIcon icon={faRobot} className="text-xl" />
                         </div>
                         <div>
-                            <h3 className="font-black text-[#1d1d1d] text-base">Welcome to your Exam!</h3>
-                            <p className="text-xs text-gray-500">I will be your examiner today.</p>
+                            <h3 className="font-black text-[#1d1d1d] text-base">{courseName}</h3>
+                            <p className="text-xs text-gray-500">
+                                {[courseCategory, courseLevel].filter(Boolean).join(" · ") || "Tutor IA Personalizado"}
+                            </p>
                         </div>
                     </div>
                     <p className="text-sm text-gray-700 mb-4 leading-relaxed">
-                        In this session, we will talk about the course material. I will ask you the following questions:
+                        {selectableQuestions.length > 0
+                            ? `In this session, we will practice "${courseName}". Select any question below or ask me directly:`
+                            : `In this session, we will practice the contents of "${courseName}". Ask any question or practice speaking below:`}
                     </p>
-                    <div className="bg-gray-50 rounded-xl p-4 border border-gray-100">
-                        <h4 className="text-xs font-bold uppercase tracking-widest text-[#b273c2] mb-3 flex items-center gap-2">
-                            <FontAwesomeIcon icon={faGraduationCap} /> Questions to Answer
-                        </h4>
-                        <ul className="space-y-2">
-                            {speakingActivities.map((activity, idx) => (
-                                <li 
-                                    key={idx} 
-                                    onClick={() => setActiveQuestion(activity)}
-                                    className={`flex gap-3 text-sm p-3 rounded-xl cursor-pointer transition-all border ${
-                                        activeQuestion === activity 
-                                            ? "bg-[#b273c2] text-white border-[#b273c2] shadow-md transform scale-[1.02]" 
-                                            : "bg-white text-gray-700 border-gray-200 hover:border-[#b273c2] hover:shadow-sm"
-                                    }`}
-                                >
-                                    <span className={`font-black ${activeQuestion === activity ? "text-white" : "text-[#b273c2]"}`}>{idx + 1}.</span>
-                                    <span>{typeof activity === 'object' ? (activity.title || activity.prompt || JSON.stringify(activity)) : activity}</span>
-                                </li>
-                            ))}
-                        </ul>
-                    </div>
+                    {selectableQuestions.length > 0 ? (
+                        <div className="bg-gray-50 rounded-xl p-4 border border-gray-100">
+                            <h4 className="text-xs font-bold uppercase tracking-widest text-[#b273c2] mb-3 flex items-center gap-2">
+                                <FontAwesomeIcon icon={faGraduationCap} /> {courseName} — Questions
+                            </h4>
+                            <ul className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                                {selectableQuestions.map((item, idx) => {
+                                    const isSelected = activeQuestion === item.question;
+                                    return (
+                                        <li 
+                                            key={item.id} 
+                                            onClick={() => {
+                                                setActiveQuestion(item.question);
+                                                setActiveScenario(item.scenario);
+                                            }}
+                                            className={`flex flex-col gap-1 text-sm p-3 rounded-xl cursor-pointer transition-all border ${
+                                                isSelected
+                                                    ? "bg-[#b273c2] text-white border-[#b273c2] shadow-md transform scale-[1.01]"
+                                                    : "bg-white text-gray-700 border-gray-200 hover:border-[#b273c2] hover:shadow-sm"
+                                            }`}
+                                        >
+                                            {item.scenarioLabel && (
+                                                <span className={`text-[10px] font-extrabold uppercase tracking-wider ${isSelected ? "text-white/80" : "text-[#b273c2]"}`}>
+                                                    {item.scenarioLabel}
+                                                </span>
+                                            )}
+                                            <div className="flex gap-2.5">
+                                                <span className={`font-black shrink-0 ${isSelected ? "text-white" : "text-[#b273c2]"}`}>{idx + 1}.</span>
+                                                <span>{item.question}</span>
+                                            </div>
+                                        </li>
+                                    );
+                                })}
+                            </ul>
+                        </div>
+                    ) : courseInfo ? (
+                        <div className="bg-gray-50 rounded-xl p-4 border border-gray-100">
+                            <h4 className="text-xs font-bold uppercase tracking-widest text-[#b273c2] mb-2 flex items-center gap-2">
+                                <FontAwesomeIcon icon={faGraduationCap} /> Contenidos de {courseName}
+                            </h4>
+                            <ul className="space-y-1.5 text-xs text-gray-700">
+                                {courseInfo.split("\n").map((l) => l.replace(/^[-•✅\s]+/, "").trim()).filter(Boolean).map((line, i) => (
+                                    <li key={i} className="flex items-start gap-2">
+                                        <span className="text-[#b273c2] font-bold">•</span>
+                                        <span>{line}</span>
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
+                    ) : null}
                     {messages.length === 0 && (
                         <div className="mt-4 text-center">
                             <p className="text-xs font-bold text-[#b273c2] animate-pulse">Press the microphone below and say "Hello" to start!</p>

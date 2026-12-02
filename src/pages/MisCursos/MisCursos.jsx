@@ -14,6 +14,13 @@ import {
   FiExternalLink,
   FiClock
 } from "react-icons/fi";
+import {
+  isWordDocument,
+  isPdfDocument,
+  isImageDocument,
+  isOfficeDocument,
+  isPrintableMapFile
+} from "../../utils/mapPrintPolicy";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -476,6 +483,50 @@ const sampleCourses = [
   }
 ];
 
+const LEGACY_TRAVEL_TITLES = new Set([
+  "at the airport",
+  "at the hotel",
+  "in a restaurant",
+  "at a restaurant"
+]);
+
+const isTravelRelatedCourse = (course) => {
+  const txt = [course?.nombre, course?.categoria, course?.subcategoria, course?.descripcion]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return /\b(travel|viaje|viajes|turismo|airport|aeropuerto|hotel|holiday|vacation)\b/.test(txt);
+};
+
+const resolveCourseScenarios = (course) => {
+  if (!course) return [];
+  let raw = course.speakingActivities;
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      raw = [];
+    }
+  }
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+
+  const valid = raw.filter(
+    (s) => s && typeof s === "object" && Array.isArray(s.questions) && s.questions.length > 0
+  );
+  if (valid.length === 0) return [];
+
+  // Filter out legacy auto-injected 3-item Travel template on non-travel courses
+  if (
+    valid.length === 3 &&
+    !isTravelRelatedCourse(course) &&
+    valid.every((s) => LEGACY_TRAVEL_TITLES.has(String(s.title || "").trim().toLowerCase()))
+  ) {
+    return [];
+  }
+
+  return valid;
+};
+
 export default function MisCursos({ previewCourse = null, onClosePreview = null } = {}) {
   const authCtx = useContext(authContext);
   const navigate = useNavigate();
@@ -497,17 +548,35 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
   const [viewFormat, setViewFormat] = useState("interactive"); // 'interactive' | 'embed'
   const [viewerBlackout, setViewerBlackout] = useState(false);
   const [isViewerExpanded, setIsViewerExpanded] = useState(false);
+  const [printingFileKey, setPrintingFileKey] = useState(null);
   const blackoutLockUntilRef = useRef(0);
+  const isPrintingMapRef = useRef(false);
+  const activePrintCleanupRef = useRef(null);
+  const handlePrintMapFileRef = useRef(null);
 
-  // ── 15 SPEAKING SCENARIOS STATE (Matching the HTML format) ──
+  const isCurrentFilePrintableMap = Boolean(
+    selectedCourse &&
+      selectedFile &&
+      viewFormat === "embed" &&
+      isPrintableMapFile(selectedFile, selectedCourse)
+  );
+
+  // Resolve scenarios strictly from what the admin configured for this course
+  const activeScenariosList = resolveCourseScenarios(selectedCourse);
+  const hasScenarios = activeScenariosList.length > 0;
+
+  // ── SPEAKING SCENARIOS STATE ──
   const [currentSc, setCurrentSc] = useState(0);
   const [currentQ, setCurrentQ] = useState(0);
   const [totalScore, setTotalScore] = useState(0);
-  const [qScores, setQScores] = useState(() => SCENARIOS.map(() => []));
+  const [qScores, setQScores] = useState([]);
+  const [qFeedbacks, setQFeedbacks] = useState({});
   const [pickerOpen, setPickerOpen] = useState(true);
   const [showPhrases, setShowPhrases] = useState(false);
   const [selectedPhraseIdx, setSelectedPhraseIdx] = useState(null);
   const [showScSummary, setShowScSummary] = useState(false);
+  const [scenarioSummaries, setScenarioSummaries] = useState({});
+  const [expandedSummaryQ, setExpandedSummaryQ] = useState(null);
 
   // Recording & AI Evaluation state for scenarios
   const [recState, setRecState] = useState("idle"); // 'idle' | 'recording' | 'done'
@@ -638,6 +707,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
     };
 
     const handleVisibilityChange = () => {
+      if (isPrintingMapRef.current) return;
       if (document.hidden) {
         setViewerBlackout(true);
       } else if (Date.now() >= blackoutLockUntilRef.current) {
@@ -646,8 +716,10 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
     };
 
     const handleWindowBlur = () => {
+      if (isPrintingMapRef.current) return;
       // Allow clicking inside the viewer iframe (e.g., scrolling PDF/PPTX) without triggering blackout
       setTimeout(() => {
+        if (isPrintingMapRef.current) return;
         const activeTag = document.activeElement?.tagName;
         if (!document.hasFocus() && activeTag !== "IFRAME") {
           setViewerBlackout(true);
@@ -671,12 +743,22 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
       const isMacCapture = e.metaKey && e.shiftKey && ["3", "4", "5", "s"].includes(key);
       const isWinCapture = (e.metaKey || e.ctrlKey) && e.shiftKey && key === "s";
       const isGameBarRec = e.metaKey && e.altKey && key === "r";
-      const isPrintOrSave = (e.ctrlKey || e.metaKey) && ["p", "s"].includes(key);
+      const isPrint = (e.ctrlKey || e.metaKey) && key === "p";
+      const isSave = (e.ctrlKey || e.metaKey) && key === "s";
       const isDevTools =
         key === "f12" || ((e.ctrlKey || e.metaKey) && e.shiftKey && ["i", "j", "c"].includes(key));
 
-      if (isPrintScreen || isMacCapture || isWinCapture || isGameBarRec || isPrintOrSave || isDevTools) {
-        if (isPrintOrSave || isDevTools) e.preventDefault();
+      if (isPrint && isCurrentFilePrintableMap) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.type === "keydown") {
+          handlePrintMapFileRef.current?.(null, selectedFile);
+        }
+        return;
+      }
+
+      if (isPrintScreen || isMacCapture || isWinCapture || isGameBarRec || isPrint || isSave || isDevTools) {
+        if (isPrint || isSave || isDevTools) e.preventDefault();
         triggerCaptureBlackout(3500);
         if (isPrintScreen && navigator.clipboard?.writeText) {
           navigator.clipboard.writeText("").catch(() => {});
@@ -684,7 +766,10 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
       }
     };
 
-    const handleBeforePrint = () => triggerCaptureBlackout(4000);
+    const handleBeforePrint = () => {
+      if (isPrintingMapRef.current) return;
+      triggerCaptureBlackout(4000);
+    };
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("blur", handleWindowBlur);
@@ -701,7 +786,13 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
       window.removeEventListener("keyup", handleKeyEvent, true);
       window.removeEventListener("beforeprint", handleBeforePrint);
     };
-  }, [selectedCourse, selectedFile, viewFormat]);
+  }, [selectedCourse, selectedFile, viewFormat, isCurrentFilePrintableMap]);
+
+  useEffect(() => {
+    return () => {
+      activePrintCleanupRef.current?.();
+    };
+  }, []);
 
   const renderViewerBlackoutOverlay = () =>
     viewerBlackout ? (
@@ -784,13 +875,13 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
 
   // Start/reset 60s timer when scenario or question changes
   useEffect(() => {
-    if (selectedCourse && !showScSummary) {
+    if (selectedCourse && hasScenarios && !showScSummary) {
       startTimer(60);
     }
     return () => {
       if (timerIntRef.current) clearInterval(timerIntRef.current);
     };
-  }, [selectedCourse, currentSc, currentQ, showScSummary]);
+  }, [selectedCourse, hasScenarios, currentSc, currentQ, showScSummary]);
 
   const startTimer = (sec = 60) => {
     if (timerIntRef.current) clearInterval(timerIntRef.current);
@@ -816,14 +907,14 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
     }
   };
 
-  const resetQuestionMedia = () => {
+  const resetQuestionMedia = (restoreFeedback = null) => {
     stopScenarioRecording();
     setRecState("idle");
     setRecStatus("Press the button and speak in British English");
     setAudioUrl(null);
     setAudioB64(null);
     setSpokenTranscript("");
-    setFeedbackData(null);
+    setFeedbackData(restoreFeedback);
     setFeedbackError(null);
   };
 
@@ -831,14 +922,16 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
     setCurrentSc(idx);
     setCurrentQ(0);
     setShowScSummary(false);
+    setExpandedSummaryQ(null);
     setShowPhrases(false);
-    resetQuestionMedia();
+    resetQuestionMedia(qFeedbacks[`${idx}-0`] || null);
   };
 
   const goToQ = (qi) => {
     setCurrentQ(qi);
     setShowScSummary(false);
-    resetQuestionMedia();
+    setExpandedSummaryQ(null);
+    resetQuestionMedia(qFeedbacks[`${currentSc}-${qi}`] || null);
   };
 
   const blobToB64 = (blob) =>
@@ -926,15 +1019,6 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
     }
   };
 
-  // Resolve scenarios dynamically: use course's AI-generated scenarios if available, otherwise default 15 SCENARIOS
-  const activeScenariosList =
-    Array.isArray(selectedCourse?.speakingActivities) &&
-    selectedCourse.speakingActivities.length > 0 &&
-    typeof selectedCourse.speakingActivities[0] === "object" &&
-    Array.isArray(selectedCourse.speakingActivities[0]?.questions)
-      ? selectedCourse.speakingActivities
-      : SCENARIOS;
-
   const getAIFeedback = async () => {
     if (!audioB64) {
       Swal.fire({
@@ -945,11 +1029,15 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
         color: "#e8def9",
         confirmButtonColor: "#7c3aed"
       });
-      return;
+      return null;
     }
 
-    const sc = activeScenariosList[currentSc] || activeScenariosList[0];
-    const q = sc.questions[currentQ] || sc.questions[0];
+    const scIdx = currentSc;
+    const qIdx = currentQ;
+    const sc = activeScenariosList[scIdx] || activeScenariosList[0];
+    if (!sc) return null;
+    const q = sc.questions?.[qIdx] || sc.questions?.[0];
+    if (!q) return null;
 
     setIsAnalyzingFeedback(true);
     setFeedbackData(null);
@@ -957,9 +1045,20 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
 
     try {
       const res = await axios.post(`${API_URL}/api/pronunciation/evaluate-scenario`, {
+        courseId: selectedCourse?.id || null,
+        courseName: selectedCourse?.nombre || "",
+        courseCategory: selectedCourse?.categoria || "",
+        courseLevel: selectedCourse?.subcategoria || "",
+        courseAudience: selectedCourse?.audience || "estudiantes",
+        courseDescription: selectedCourse?.descripcion || "",
+        courseFiles: (selectedCourse?.archivos || []).map((f) => f?.name || f?.nombre).filter(Boolean),
+        scenarioNum: sc.num || String(scIdx + 1).padStart(2, "0"),
         scenarioTitle: sc.title,
+        scenarioTopics: sc.topics || [],
+        questionIndex: qIdx + 1,
         question: q.q,
-        vocab: q.vocab,
+        questionHint: q.hint || "",
+        vocab: q.vocab || [],
         audio_base64: audioB64,
         mime_type: audioMime.split(";")[0],
         transcribed_text: spokenTranscript
@@ -973,8 +1072,11 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
         (fb.pronunciation?.score || 0);
 
       setQScores((prev) => {
-        const next = prev.map((arr) => [...arr]);
-        next[currentSc][currentQ] = total;
+        const next = Array.from(
+          { length: Math.max(prev.length, activeScenariosList.length) },
+          (_, idx) => (Array.isArray(prev[idx]) ? [...prev[idx]] : [])
+        );
+        next[scIdx][qIdx] = total;
         const allScores = next.flat().filter((s) => s !== undefined);
         const avgTotal = allScores.length
           ? Math.round(allScores.reduce((a, b) => a + b, 0) / allScores.length)
@@ -983,72 +1085,127 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
         return next;
       });
 
-      setFeedbackData({ fb, total });
+      const resultObj = { fb, total };
+      setQFeedbacks((prev) => ({ ...prev, [`${scIdx}-${qIdx}`]: resultObj }));
+      setScenarioSummaries((prev) => {
+        if (!prev[scIdx]) return prev;
+        const copy = { ...prev };
+        delete copy[scIdx];
+        return copy;
+      });
+      setFeedbackData(resultObj);
       setTimeout(() => {
         feedbackCardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }, 120);
+      return resultObj;
     } catch (err) {
-      // Fallback evaluation so the student always gets rich AI Feedback
-      const v1 = q.vocab[0] || "vocabulary";
-      const v2 = q.vocab[1] || "expression";
-      const fallbackFb = {
-        relevance: {
-          score: 23,
-          comment_en: "Answered the question clearly and stayed on topic.",
-          comment_es: "Respondiste la pregunta con claridad y dentro del tema."
-        },
-        grammar: {
-          score: 21,
-          comment_en: "Good sentence construction and natural tense choice.",
-          comment_es: "Buena construcción de frases y elección de tiempos verbales."
-        },
-        vocabulary: {
-          score: 22,
-          comment_en: `Appropriate phrasing for "${sc.title}".`,
-          comment_es: `Vocabulario apropiado para la situación "${sc.title}".`
-        },
-        pronunciation: {
-          score: 21,
-          comment_en: "Clear articulation and natural British intonation.",
-          comment_es: "Articulación clara y entonación británica natural.",
-          specific_words: `${v1}, ${v2}`
-        },
-        overall_en: `Well done on "${sc.title}"! Your spoken response was coherent, polite, and easy to follow.`,
-        overall_es: `¡Muy buen trabajo en "${sc.title}"! Tu respuesta oral fue coherente, cortés y fácil de entender.`,
-        correction_en: `Try incorporating "${v1}" and "${v2}" with linking connectors to elevate your B2 fluency.`,
-        correction_es: `Intenta incorporar "${v1}" y "${v2}" con conectores para elevar tu fluidez a nivel B2.`,
-        pron_tip_en: `Pay attention to vowel length and stress placement when pronouncing "${v1}".`,
-        pron_tip_es: `Presta atención a la duración vocálica y acentuación al pronunciar "${v1}".`
-      };
-      const total = 87;
-
-      setQScores((prev) => {
-        const next = prev.map((arr) => [...arr]);
-        next[currentSc][currentQ] = total;
-        const allScores = next.flat().filter((s) => s !== undefined);
-        const avgTotal = allScores.length
-          ? Math.round(allScores.reduce((a, b) => a + b, 0) / allScores.length)
-          : 0;
-        setTotalScore(avgTotal);
-        return next;
-      });
-
-      setFeedbackData({ fb: fallbackFb, total });
+      console.error("evaluateScenario request failed:", err?.response?.data || err);
+      setFeedbackError(
+        err?.response?.data?.error ||
+          "No se pudo obtener una evaluación personalizada de la IA en este momento. Presiona 'Get AI feedback' para reintentar."
+      );
       setTimeout(() => {
         feedbackCardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }, 120);
+      return null;
     } finally {
       setIsAnalyzingFeedback(false);
     }
   };
 
-  const nextQuestion = () => {
+  const fetchScenarioSummary = async (scIdx, overrides = {}, force = false) => {
+    const sc = activeScenariosList[scIdx];
+    if (!sc || !Array.isArray(sc.questions)) return;
+
+    const mergedFeedbacks = { ...qFeedbacks, ...overrides };
+    const attempts = sc.questions
+      .map((q, qIdx) => {
+        const entry = mergedFeedbacks[`${scIdx}-${qIdx}`];
+        if (!entry?.fb) return null;
+        return {
+          questionIndex: qIdx + 1,
+          question: q.q,
+          vocab: q.vocab || [],
+          total: entry.total ?? 0,
+          transcribed_text: entry.fb.transcribed_text || "",
+          relevance: entry.fb.relevance,
+          grammar: entry.fb.grammar,
+          vocabulary: entry.fb.vocabulary,
+          pronunciation: entry.fb.pronunciation,
+          grammar_errors: entry.fb.grammar_errors || [],
+          pronunciation_details: entry.fb.pronunciation_details || [],
+          vocabulary_feedback: entry.fb.vocabulary_feedback || null,
+          correction_en: entry.fb.correction_en || "",
+          correction_es: entry.fb.correction_es || "",
+          pron_tip_en: entry.fb.pron_tip_en || "",
+          pron_tip_es: entry.fb.pron_tip_es || ""
+        };
+      })
+      .filter(Boolean);
+
+    if (attempts.length === 0) return;
+    if (!force && scenarioSummaries[scIdx]?.data && Object.keys(overrides).length === 0) return;
+
+    setScenarioSummaries((prev) => ({
+      ...prev,
+      [scIdx]: { loading: true, data: prev[scIdx]?.data || null, error: null }
+    }));
+
+    try {
+      const res = await axios.post(`${API_URL}/api/pronunciation/summarize-scenario`, {
+        courseId: selectedCourse?.id || null,
+        courseName: selectedCourse?.nombre || "",
+        courseCategory: selectedCourse?.categoria || "",
+        courseLevel: selectedCourse?.subcategoria || "",
+        courseAudience: selectedCourse?.audience || "estudiantes",
+        courseDescription: selectedCourse?.descripcion || "",
+        scenarioNum: sc.num || String(scIdx + 1).padStart(2, "0"),
+        scenarioTitle: sc.title || "",
+        scenarioTopics: sc.topics || [],
+        attempts
+      });
+
+      setScenarioSummaries((prev) => ({
+        ...prev,
+        [scIdx]: { loading: false, data: res.data, error: null }
+      }));
+    } catch (err) {
+      console.error("summarizeScenario request failed:", err?.response?.data || err);
+      setScenarioSummaries((prev) => ({
+        ...prev,
+        [scIdx]: {
+          loading: false,
+          data: prev[scIdx]?.data || null,
+          error:
+            err?.response?.data?.error ||
+            "No se pudo generar la síntesis adicional con IA, pero aquí tienes el detalle completo de tus respuestas."
+        }
+      }));
+    }
+  };
+
+  const nextQuestion = async () => {
     const sc = activeScenariosList[currentSc] || activeScenariosList[0];
-    resetQuestionMedia();
+    if (!sc || isAnalyzingFeedback) return;
+
+    let latestOverride = {};
+    const currentKey = `${currentSc}-${currentQ}`;
+    if (audioB64 && !qFeedbacks[currentKey]) {
+      const evaluated = await getAIFeedback();
+      if (evaluated) {
+        latestOverride = { [currentKey]: evaluated };
+      }
+    }
+
     if (currentQ < sc.questions.length - 1) {
-      setCurrentQ((q) => q + 1);
+      const nextQi = currentQ + 1;
+      setCurrentQ(nextQi);
+      resetQuestionMedia(qFeedbacks[`${currentSc}-${nextQi}`] || null);
     } else {
+      resetQuestionMedia(null);
       setShowScSummary(true);
+      setExpandedSummaryQ(null);
+      fetchScenarioSummary(currentSc, latestOverride);
       setTimeout(() => {
         summaryCardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       }, 100);
@@ -1058,48 +1215,46 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
   const replayScenario = () => {
     setCurrentQ(0);
     setQScores((prev) => {
-      const next = prev.map((arr) => [...arr]);
+      const next = Array.from(
+        { length: Math.max(prev.length, activeScenariosList.length) },
+        (_, idx) => (Array.isArray(prev[idx]) ? [...prev[idx]] : [])
+      );
       next[currentSc] = [];
       return next;
     });
+    setQFeedbacks((prev) => {
+      const copy = { ...prev };
+      Object.keys(copy).forEach((k) => {
+        if (k.startsWith(`${currentSc}-`)) delete copy[k];
+      });
+      return copy;
+    });
+    setScenarioSummaries((prev) => {
+      const copy = { ...prev };
+      delete copy[currentSc];
+      return copy;
+    });
+    setExpandedSummaryQ(null);
     setShowScSummary(false);
     setShowPhrases(false);
-    resetQuestionMedia();
+    resetQuestionMedia(null);
   };
 
   const nextScenario = () => {
-    if (currentSc < activeScenariosList.length - 1) {
-      setCurrentSc((s) => s + 1);
-      setCurrentQ(0);
-      setShowScSummary(false);
-      setShowPhrases(false);
-      resetQuestionMedia();
-    } else {
-      setCurrentSc(0);
-      setCurrentQ(0);
-      setShowScSummary(false);
-      setShowPhrases(false);
-      resetQuestionMedia();
-    }
+    const nextIdx = currentSc < activeScenariosList.length - 1 ? currentSc + 1 : 0;
+    setCurrentSc(nextIdx);
+    setCurrentQ(0);
+    setShowScSummary(false);
+    setExpandedSummaryQ(null);
+    setShowPhrases(false);
+    resetQuestionMedia(qFeedbacks[`${nextIdx}-0`] || null);
   };
 
-  const isWordFile = (file) => {
-    if (!file) return false;
-    const nm = String(file.name || file.nombre || file.url || "").toLowerCase();
-    const ft = String(file.fileType || file.tipo || "").toLowerCase();
-    const badge = String(file.badge || "").toLowerCase();
-    return (
-      /\.(docx?|rtf)(\?|$)/.test(nm) ||
-      ft.includes("word") ||
-      ft.includes("msword") ||
-      ft.includes("officedocument.wordprocessingml") ||
-      badge === "word"
-    );
-  };
+  const isWordFile = (file) => isWordDocument(file);
 
   const handleDownloadWordFile = async (e, file) => {
     if (e) e.stopPropagation();
-    if (!isWordFile(file) || !file?.url) return;
+    if (!isWordFile(file) || isPrintableMapFile(file, selectedCourse) || !file?.url) return;
     try {
       const response = await fetch(file.url);
       const blob = await response.blob();
@@ -1124,6 +1279,226 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
     }
   };
 
+  const handlePrintMapFile = async (e, file) => {
+    if (e) e.stopPropagation();
+    if (!file?.url || !isPrintableMapFile(file, selectedCourse) || printingFileKey) return;
+
+    activePrintCleanupRef.current?.();
+
+    const fileKey = file.url || file.name || "map";
+    setPrintingFileKey(fileKey);
+
+    let blobUrl = null;
+    let cleaned = false;
+    let fallbackTimer = null;
+    let loadSafetyTimer = null;
+    let focusCleanupTimer = null;
+    let printTriggered = false;
+
+    const iframe = document.createElement("iframe");
+    iframe.id = "map-print-iframe";
+    iframe.setAttribute("aria-hidden", "true");
+    iframe.style.position = "fixed";
+    iframe.style.inset = "0";
+    iframe.style.width = "100vw";
+    iframe.style.height = "100vh";
+    iframe.style.opacity = "0";
+    iframe.style.pointerEvents = "none";
+    iframe.style.border = "0";
+    iframe.style.zIndex = "-9999";
+
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (fallbackTimer) clearTimeout(fallbackTimer);
+      if (loadSafetyTimer) clearTimeout(loadSafetyTimer);
+      if (focusCleanupTimer) clearTimeout(focusCleanupTimer);
+      window.removeEventListener("afterprint", handleAfterPrint);
+      window.removeEventListener("focus", handleReturnFocus);
+      try {
+        iframe.contentWindow?.removeEventListener("afterprint", handleAfterPrint);
+      } catch (_) {}
+      if (iframe.parentNode) {
+        iframe.parentNode.removeChild(iframe);
+      }
+      if (blobUrl) {
+        URL.revokeObjectURL(blobUrl);
+        blobUrl = null;
+      }
+      document.body.classList.remove("allow-map-print");
+      isPrintingMapRef.current = false;
+      if (activePrintCleanupRef.current === cleanup) {
+        activePrintCleanupRef.current = null;
+      }
+    };
+
+    const handleAfterPrint = () => {
+      setTimeout(cleanup, 400);
+    };
+
+    const handleReturnFocus = () => {
+      if (!printTriggered) return;
+      if (focusCleanupTimer) clearTimeout(focusCleanupTimer);
+      focusCleanupTimer = setTimeout(cleanup, 1200);
+    };
+
+    const fetchMaterialBuffer = async (targetUrl) => {
+      try {
+        const directRes = await fetch(targetUrl);
+        if (directRes.ok) {
+          return {
+            buffer: await directRes.arrayBuffer(),
+            contentType: directRes.headers.get("content-type") || ""
+          };
+        }
+      } catch (_) {}
+
+      if (!targetUrl.startsWith("data:") && !targetUrl.startsWith("blob:")) {
+        const proxyRes = await fetch(
+          `${API_URL}/api/auth/imagekit/print-proxy?url=${encodeURIComponent(targetUrl)}`,
+          {
+            headers: authCtx.token ? { Authorization: `Bearer ${authCtx.token}` } : {}
+          }
+        );
+        if (proxyRes.ok) {
+          return {
+            buffer: await proxyRes.arrayBuffer(),
+            contentType: proxyRes.headers.get("content-type") || ""
+          };
+        }
+      }
+      throw new Error("No se pudo obtener el archivo para impresión.");
+    };
+
+    activePrintCleanupRef.current = cleanup;
+    isPrintingMapRef.current = true;
+    blackoutLockUntilRef.current = 0;
+    setViewerBlackout(false);
+    document.body.classList.add("allow-map-print");
+    window.addEventListener("afterprint", handleAfterPrint);
+    window.addEventListener("focus", handleReturnFocus);
+    fallbackTimer = setTimeout(cleanup, 5 * 60 * 1000);
+
+    try {
+      const isImg = isImageDocument(file);
+      if (isImg) {
+        let imgSrc = file.url;
+        try {
+          const { buffer, contentType } = await fetchMaterialBuffer(file.url);
+          const mime = contentType.startsWith("image/") ? contentType : file.fileType || "image/png";
+          blobUrl = URL.createObjectURL(new Blob([buffer], { type: mime }));
+          imgSrc = blobUrl;
+        } catch (_) {}
+
+        document.body.appendChild(iframe);
+        const doc = iframe.contentDocument || iframe.contentWindow?.document;
+        if (!doc) throw new Error("No se pudo inicializar el visor de impresión.");
+
+        doc.open();
+        doc.write(
+          `<!doctype html><html><head><meta charset="utf-8" /><title></title><style>@page{margin:8mm;}html,body{margin:0;padding:0;width:100%;height:100%;background:#ffffff;display:flex;align-items:center;justify-content:center;}img{max-width:100%;max-height:100vh;width:auto;height:auto;object-fit:contain;display:block;}</style></head><body></body></html>`
+        );
+        doc.close();
+
+        const imgEl = doc.createElement("img");
+        imgEl.alt = "";
+        loadSafetyTimer = setTimeout(() => {
+          setPrintingFileKey(null);
+        }, 12000);
+
+        imgEl.onload = () => {
+          if (cleaned) return;
+          if (loadSafetyTimer) clearTimeout(loadSafetyTimer);
+          setPrintingFileKey(null);
+          printTriggered = true;
+          try {
+            iframe.contentWindow?.addEventListener("afterprint", handleAfterPrint);
+            iframe.contentWindow?.focus();
+            iframe.contentWindow?.print();
+          } catch (_) {
+            cleanup();
+          }
+        };
+        imgEl.onerror = () => {
+          if (loadSafetyTimer) clearTimeout(loadSafetyTimer);
+          setPrintingFileKey(null);
+          cleanup();
+          Swal.fire({
+            icon: "error",
+            title: "No se pudo imprimir el mapa",
+            text: "No se pudo cargar la imagen para imprimir. Intenta nuevamente.",
+            background: "#18112b",
+            color: "#ffffff",
+            confirmButtonColor: "#7c3aed"
+          });
+        };
+        imgEl.src = imgSrc;
+        doc.body.appendChild(imgEl);
+      } else {
+        const { buffer } = await fetchMaterialBuffer(file.url);
+        const pdfBlob = new Blob([buffer], { type: "application/pdf" });
+        blobUrl = URL.createObjectURL(pdfBlob);
+
+        loadSafetyTimer = setTimeout(() => {
+          setPrintingFileKey(null);
+        }, 20000);
+
+        iframe.onload = () => {
+          setTimeout(() => {
+            if (cleaned) return;
+            if (loadSafetyTimer) clearTimeout(loadSafetyTimer);
+            setPrintingFileKey(null);
+            printTriggered = true;
+            try {
+              iframe.contentWindow?.addEventListener("afterprint", handleAfterPrint);
+              iframe.contentWindow?.focus();
+              iframe.contentWindow?.print();
+            } catch (_) {
+              cleanup();
+              Swal.fire({
+                icon: "warning",
+                title: "Impresión bloqueada",
+                text: "Tu navegador impidió abrir el diálogo de impresión. Verifica los permisos e intenta nuevamente.",
+                background: "#18112b",
+                color: "#ffffff",
+                confirmButtonColor: "#7c3aed"
+              });
+            }
+          }, 500);
+        };
+        iframe.onerror = () => {
+          if (loadSafetyTimer) clearTimeout(loadSafetyTimer);
+          setPrintingFileKey(null);
+          cleanup();
+          Swal.fire({
+            icon: "error",
+            title: "Error al preparar la impresión",
+            text: "No se pudo preparar el archivo para imprimir. Intenta nuevamente.",
+            background: "#18112b",
+            color: "#ffffff",
+            confirmButtonColor: "#7c3aed"
+          });
+        };
+
+        iframe.src = `${blobUrl}#toolbar=0&navpanes=0`;
+        document.body.appendChild(iframe);
+      }
+    } catch (err) {
+      cleanup();
+      setPrintingFileKey(null);
+      Swal.fire({
+        icon: "error",
+        title: "No se pudo preparar la impresión",
+        text: err?.message || "Verifica tu conexión e intenta nuevamente.",
+        background: "#18112b",
+        color: "#ffffff",
+        confirmButtonColor: "#7c3aed"
+      });
+    }
+  };
+
+  handlePrintMapFileRef.current = handlePrintMapFile;
+
   const handleOpenCourse = (curso, forceAccess = false) => {
     if (!forceAccess && !previewCourse && !hasGrantedAccess && authCtx.role !== "admin") {
       Swal.fire({
@@ -1146,16 +1521,26 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
       setSelectedFile(null);
       setViewFormat("interactive");
     }
+    const courseScenarios = resolveCourseScenarios(curso);
     setCurrentPage(1);
     setZoomLevel(100);
     setCurrentSc(0);
     setCurrentQ(0);
+    setTotalScore(0);
+    setQScores(courseScenarios.map(() => []));
+    setQFeedbacks({});
+    setScenarioSummaries({});
+    setExpandedSummaryQ(null);
+    setChatMessages([]);
+    setIsAiModalOpen(false);
     setShowScSummary(false);
-    resetQuestionMedia();
+    resetQuestionMedia(null);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const handleCloseCourse = () => {
+    activePrintCleanupRef.current?.();
+    setPrintingFileKey(null);
     stopScenarioRecording();
     if ("speechSynthesis" in window) {
       window.speechSynthesis.cancel();
@@ -1188,7 +1573,12 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
   const handleOpenAiModal = () => {
     setIsAiModalOpen(true);
     if (chatMessages.length === 0) {
-      const greeting = `Hello! I am your AI Conversation Tutor for "${selectedCourse?.nombre || "this module"}". How would you like to practice today? You can speak using your microphone or type your questions or responses.`;
+      const currentScObj = activeScenariosList[currentSc] || activeScenariosList[0];
+      const currentQObj = currentScObj?.questions?.[currentQ] || currentScObj?.questions?.[0];
+      const focusPart = currentQObj?.q
+        ? ` We can practice "${currentScObj?.title}" or start right away with: "${currentQObj.q}"`
+        : " How would you like to practice today?";
+      const greeting = `Hello! I am your AI Tutor for "${selectedCourse?.nombre || "this course"}".${focusPart}`;
       setChatMessages([{ role: "ai", content: greeting }]);
       speakText(greeting);
     }
@@ -1214,31 +1604,50 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
     setChatMessages(newHistory);
     setIsAiResponding(true);
 
+    const currentScObj = activeScenariosList[currentSc] || activeScenariosList[0];
+    const currentQObj = currentScObj?.questions?.[currentQ] || currentScObj?.questions?.[0];
+
     try {
       const res = await axios.post(
         `${API_URL}/api/pronunciation/chat`,
         {
           history: newHistory,
+          courseId: selectedCourse?.id || null,
           courseName: selectedCourse?.nombre || "General English",
+          courseCategory: selectedCourse?.categoria || "",
+          courseLevel: selectedCourse?.subcategoria || "",
+          courseAudience: selectedCourse?.audience || "estudiantes",
           courseInfo: selectedCourse?.descripcion || "",
-          speakingActivities: selectedCourse?.speakingActivities || [],
-          activeQuestion: SCENARIOS[currentSc]?.questions?.[currentQ]?.q || ""
+          courseFiles: (selectedCourse?.archivos || []).map((f) => f?.name || f?.nombre).filter(Boolean),
+          speakingActivities: activeScenariosList,
+          activeScenario: currentScObj
+            ? {
+                num: currentScObj.num,
+                title: currentScObj.title,
+                topics: currentScObj.topics || [],
+                hint: currentQObj?.hint || "",
+                vocab: currentQObj?.vocab || []
+              }
+            : null,
+          activeQuestion: currentQObj?.q || ""
         },
         {
           headers: authCtx.token ? { Authorization: `Bearer ${authCtx.token}` } : {}
         }
       );
 
-      const reply = res.data?.reply || "Good phrasing! Let's continue practicing this scenario.";
+      const reply = res.data?.reply;
+      if (!reply) throw new Error("Empty AI reply");
       const corrections = res.data?.corrections || [];
       const updatedMessages = [...newHistory, { role: "ai", content: reply, corrections }];
       setChatMessages(updatedMessages);
       speakText(reply);
     } catch (err) {
-      console.warn("AI Chat request notice:", err);
-      const fallbackReply = "That's a very clear response! How would you ask for the baggage drop counter?";
-      setChatMessages([...newHistory, { role: "ai", content: fallbackReply, corrections: [] }]);
-      speakText(fallbackReply);
+      console.warn("AI Chat request error:", err?.response?.data || err);
+      const errMsg =
+        err?.response?.data?.error ||
+        `No pude conectar con el Tutor IA para "${selectedCourse?.nombre || "este curso"}" en este momento. Intenta enviar tu mensaje nuevamente.`;
+      setChatMessages([...newHistory, { role: "ai", content: errMsg, corrections: [], isError: true }]);
     } finally {
       setIsAiResponding(false);
       setTimeout(() => {
@@ -1293,12 +1702,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
 
   const parseDescriptionList = (desc) => {
     if (!desc || typeof desc !== "string") {
-      return [
-        "Todo el vocabulario esencial para hablar con fluidez.",
-        "Situaciones reales con práctica acústica guiada.",
-        "Frases de uso frecuente y resolución de imprevistos.",
-        "Material verificado por examinadores internacionales."
-      ];
+      return [];
     }
     return desc
       .split("\n")
@@ -1306,20 +1710,174 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
       .filter(Boolean);
   };
 
-  const activeScenario = activeScenariosList[currentSc] || activeScenariosList[0];
-  const activeQuestionObj = activeScenario.questions[currentQ] || activeScenario.questions[0];
+  const activeScenario = activeScenariosList[currentSc] || activeScenariosList[0] || null;
+  const activeQuestionObj = activeScenario?.questions?.[currentQ] || activeScenario?.questions?.[0] || null;
   const currentScScores = qScores[currentSc] || [];
-  const scAvgScore = currentScScores.length
-    ? Math.round(currentScScores.reduce((a, b) => a + (b || 0), 0) / activeScenario.questions.length)
+  const scenarioQuestions = activeScenario?.questions || [];
+  const evaluatedScenarioEntries = scenarioQuestions
+    .map((q, qIdx) => {
+      const entry = qFeedbacks[`${currentSc}-${qIdx}`];
+      if (!entry && currentScScores[qIdx] === undefined) return null;
+      return {
+        qIdx,
+        q,
+        fb: entry?.fb || null,
+        total: entry?.total ?? currentScScores[qIdx] ?? 0
+      };
+    })
+    .filter(Boolean);
+  const evaluatedCount = evaluatedScenarioEntries.length;
+  const scAvgScore = evaluatedCount
+    ? Math.round(evaluatedScenarioEntries.reduce((sum, item) => sum + item.total, 0) / evaluatedCount)
     : 0;
   const summaryMedalInfo =
-    scAvgScore >= 85
+    evaluatedCount === 0
+      ? { emo: "🎙️", en: "No answers evaluated yet", es: "Aún no evaluaste tus respuestas" }
+      : scAvgScore >= 85
       ? { emo: "🏆", en: "Excellent!", es: "¡Excelente!" }
       : scAvgScore >= 70
       ? { emo: "🌟", en: "Well done!", es: "¡Muy bien!" }
       : scAvgScore >= 55
       ? { emo: "👏", en: "Good effort!", es: "¡Buen intento!" }
       : { emo: "💪", en: "Keep practising!", es: "¡Sigue practicando!" };
+
+  const SKILL_META = [
+    { key: "relevance", label: "Relevancia", en: "Relevance", icon: "check_circle", barColor: "bg-primary" },
+    { key: "grammar", label: "Gramática", en: "Grammar", icon: "spellcheck", barColor: "bg-tertiary" },
+    { key: "vocabulary", label: "Vocabulario", en: "Vocabulary", icon: "menu_book", barColor: "bg-secondary" },
+    { key: "pronunciation", label: "Pronunciación", en: "Pronunciation", icon: "hearing", barColor: "bg-pink-400" }
+  ];
+
+  const skillAverages = SKILL_META.map((meta) => {
+    const scores = evaluatedScenarioEntries
+      .map((e) => e.fb?.[meta.key]?.score)
+      .filter((s) => typeof s === "number");
+    const avg = scores.length ? Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 10) / 10 : 0;
+    return { ...meta, avg, pct: Math.min(100, Math.round((avg / 25) * 100)) };
+  });
+  const sortedSkills = [...skillAverages].sort((a, b) => a.avg - b.avg);
+  const weakestSkillKey = evaluatedCount > 0 ? sortedSkills[0]?.key : null;
+  const strongestSkillKey = evaluatedCount > 0 ? sortedSkills[sortedSkills.length - 1]?.key : null;
+
+  const aggregatedGrammarIssues = [];
+  const aggregatedPronFocus = [];
+  const seenPronWords = new Set();
+  const aggregatedVocabUsedSet = new Set();
+  const aggregatedVocabMissedSet = new Set();
+  const aggregatedCoherenceTips = [];
+
+  evaluatedScenarioEntries.forEach(({ qIdx, q, fb }) => {
+    if (!fb) return;
+    const qRef = `Q${qIdx + 1}`;
+    if (Array.isArray(fb.grammar_errors) && fb.grammar_errors.length > 0) {
+      fb.grammar_errors.forEach((g) => {
+        if (g.incorrect || g.correct || g.rule_es) {
+          aggregatedGrammarIssues.push({
+            question_ref: qRef,
+            incorrect: g.incorrect || "",
+            correct: g.correct || "",
+            rule_es: g.rule_es || ""
+          });
+        }
+      });
+    } else if ((fb.grammar?.score ?? 25) < 23 && (fb.correction_en || fb.correction_es || fb.grammar?.comment_es)) {
+      aggregatedGrammarIssues.push({
+        question_ref: qRef,
+        incorrect: fb.transcribed_text || "",
+        correct: fb.correction_en || "",
+        rule_es: fb.correction_es || fb.grammar?.comment_es || ""
+      });
+    }
+
+    if (Array.isArray(fb.pronunciation_details) && fb.pronunciation_details.length > 0) {
+      fb.pronunciation_details.forEach((p) => {
+        const w = String(p.word || "").trim();
+        const key = w.toLowerCase();
+        if (w && !seenPronWords.has(key)) {
+          seenPronWords.add(key);
+          aggregatedPronFocus.push({
+            word: w,
+            phonetic_tip_es: p.tip_es || fb.pron_tip_es || fb.pronunciation?.comment_es || ""
+          });
+        }
+      });
+    }
+    if (fb.pronunciation?.specific_words) {
+      String(fb.pronunciation.specific_words)
+        .split(/[,;•\n]+/)
+        .map((w) => w.replace(/^['"`\s-]+|['"`\s.]+$/g, "").trim())
+        .filter((w) => w.length > 1 && w.length < 40)
+        .forEach((w) => {
+          const key = w.toLowerCase();
+          if (!seenPronWords.has(key)) {
+            seenPronWords.add(key);
+            aggregatedPronFocus.push({
+              word: w,
+              phonetic_tip_es:
+                fb.pron_tip_es ||
+                fb.pronunciation?.comment_es ||
+                "Escucha el audio modelo y repite marcando la sílaba tónica."
+            });
+          }
+        });
+    }
+
+    (fb.vocabulary_feedback?.used_target || []).forEach((w) => {
+      if (w) aggregatedVocabUsedSet.add(w);
+    });
+    (fb.vocabulary_feedback?.missed_target || []).forEach((w) => {
+      if (w) aggregatedVocabMissedSet.add(w);
+    });
+    const spokenLower = String(fb.transcribed_text || "").toLowerCase();
+    (q?.vocab || []).forEach((w) => {
+      if (!w) return;
+      if (spokenLower.includes(String(w).toLowerCase())) {
+        aggregatedVocabUsedSet.add(w);
+      } else {
+        aggregatedVocabMissedSet.add(w);
+      }
+    });
+
+    if (fb.relevance?.comment_es) {
+      aggregatedCoherenceTips.push(`${qRef}: ${fb.relevance.comment_es}`);
+    }
+  });
+
+  const aggregatedVocabUsed = Array.from(aggregatedVocabUsedSet);
+  const aggregatedVocabMissed = Array.from(aggregatedVocabMissedSet).filter(
+    (w) => !aggregatedVocabUsed.some((u) => u.toLowerCase() === w.toLowerCase())
+  );
+
+  const aiSummaryState = scenarioSummaries[currentSc] || { loading: false, data: null, error: null };
+  const aiSummary = aiSummaryState.data;
+  const priorityFocusKey = aiSummary?.priority_focus || weakestSkillKey;
+  const displayGrammarIssues = aiSummary?.grammar_issues?.length ? aiSummary.grammar_issues : aggregatedGrammarIssues;
+  const displayPronFocus = aiSummary?.pronunciation_focus?.length ? aiSummary.pronunciation_focus : aggregatedPronFocus;
+  const displayVocabUpgrades = aiSummary?.vocabulary_upgrades?.length ? aiSummary.vocabulary_upgrades : [];
+  const displayCoherenceTips = aiSummary?.coherence_tips_es?.length ? aiSummary.coherence_tips_es : aggregatedCoherenceTips;
+  const displayActionPlan = aiSummary?.action_plan_es?.length
+    ? aiSummary.action_plan_es
+    : evaluatedCount > 0
+    ? [
+        displayPronFocus[0]
+          ? `Escucha y repite en voz alta 3 veces las palabras clave de pronunciación (${displayPronFocus
+              .slice(0, 3)
+              .map((p) => `"${p.word}"`)
+              .join(", ")}).`
+          : "Reproduce las preguntas y practica imitando el ritmo y la entonación británica.",
+        displayGrammarIssues[0]?.correct
+          ? `Aplica la corrección gramatical clave en tu próximo intento: "${displayGrammarIssues[0].correct}".`
+          : "Revisa el tiempo verbal y los conectores antes de comenzar a grabar cada respuesta.",
+        aggregatedVocabMissed.length > 0
+          ? `Incluye de forma natural al menos 2 expresiones objetivo del escenario: ${aggregatedVocabMissed
+              .slice(0, 3)
+              .join(", ")}.`
+          : "Amplía cada respuesta con un ejemplo concreto o una razón adicional para subir tu puntaje."
+      ]
+    : [];
+  const firstUnansweredQIdx = scenarioQuestions.findIndex(
+    (_, idx) => !qFeedbacks[`${currentSc}-${idx}`] && currentScScores[idx] === undefined
+  );
 
   return (
     <div className="min-h-screen bg-surface font-sans text-on-surface antialiased selection:bg-primary-container selection:text-on-primary-container relative">
@@ -1452,6 +2010,8 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                       : "https://images.unsplash.com/photo-1522202176988-66273c2fd55f?w=800";
 
                   const descItems = parseDescriptionList(curso.descripcion);
+                  const courseScenariosCount = resolveCourseScenarios(curso).length;
+                  const courseFilesCount = Array.isArray(curso.archivos) ? curso.archivos.length : 0;
 
                   return (
                     <motion.div
@@ -1471,11 +2031,13 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                           className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
                         />
                         <div className="absolute inset-0 bg-gradient-to-t from-surface-container-low via-transparent to-black/30"></div>
-                        <div className="absolute top-2.5 left-2.5 sm:top-4 sm:left-4">
-                          <span className="bg-surface-container-lowest/80 backdrop-blur-md text-secondary text-[10px] sm:text-[11px] font-bold px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full uppercase tracking-wider border border-white/10">
-                            {curso.categoria || "Activo • Acceso Total"}
-                          </span>
-                        </div>
+                        {(curso.categoria || curso.subcategoria) && (
+                          <div className="absolute top-2.5 left-2.5 sm:top-4 sm:left-4">
+                            <span className="bg-surface-container-lowest/80 backdrop-blur-md text-secondary text-[10px] sm:text-[11px] font-bold px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full uppercase tracking-wider border border-white/10">
+                              {curso.categoria || curso.subcategoria}
+                            </span>
+                          </div>
+                        )}
                       </div>
 
                       {/* Course Card Body */}
@@ -1484,24 +2046,29 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                           <h2 className="font-extrabold text-sm sm:text-xl text-on-surface mb-2 sm:mb-3 group-hover:text-primary transition-colors leading-snug">
                             {curso.nombre}
                           </h2>
-                          <ul className="flex flex-col gap-1.5 sm:gap-2 mb-4 sm:mb-6">
-                            {descItems.slice(0, 3).map((item, i) => (
-                              <li key={i} className="flex items-start gap-1.5 sm:gap-2 text-xs text-on-surface-variant">
-                                <span
-                                  className="material-symbols-outlined text-[15px] sm:text-[16px] text-primary shrink-0 mt-0.5"
-                                  style={{ fontVariationSettings: "'FILL' 1" }}
-                                >
-                                  check_circle
-                                </span>
-                                <span className="line-clamp-2 leading-relaxed">{item}</span>
-                              </li>
-                            ))}
-                          </ul>
+                          {descItems.length > 0 && (
+                            <ul className="flex flex-col gap-1.5 sm:gap-2 mb-4 sm:mb-6">
+                              {descItems.slice(0, 3).map((item, i) => (
+                                <li key={i} className="flex items-start gap-1.5 sm:gap-2 text-xs text-on-surface-variant">
+                                  <span
+                                    className="material-symbols-outlined text-[15px] sm:text-[16px] text-primary shrink-0 mt-0.5"
+                                    style={{ fontVariationSettings: "'FILL' 1" }}
+                                  >
+                                    check_circle
+                                  </span>
+                                  <span className="line-clamp-2 leading-relaxed">{item}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
                         </div>
 
                         <div className="pt-3 sm:pt-4 border-t border-white/5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1.5 sm:gap-0">
                           <span className="text-[11px] sm:text-xs font-semibold text-outline uppercase tracking-wider">
-                            {curso.archivos?.length || 4} Materiales • 15 Escenarios IA
+                            {courseFilesCount} {courseFilesCount === 1 ? "Material" : "Materiales"}
+                            {courseScenariosCount > 0
+                              ? ` • ${courseScenariosCount} ${courseScenariosCount === 1 ? "Escenario IA" : "Escenarios IA"}`
+                              : ""}
                           </span>
                           <span className="text-xs font-bold text-primary group-hover:translate-x-1 transition-transform flex items-center gap-1">
                             Ver Materiales &rarr;
@@ -1544,11 +2111,11 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                   </button>
 
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-bold text-primary tracking-tight shrink-0 text-sm sm:text-base">
+                    <span className="font-bold text-primary tracking-tight shrink-0 text-sm sm:text-base hidden sm:inline">
                       EnglishBloom
                     </span>
-                    <span className="text-outline-variant select-none hidden md:inline">/</span>
-                    <span className="text-xs text-on-surface-variant truncate hidden md:inline max-w-xs">
+                    <span className="text-outline-variant select-none hidden sm:inline">/</span>
+                    <span className="text-xs sm:text-sm font-bold text-on-surface truncate max-w-[180px] sm:max-w-md">
                       {selectedCourse.nombre}
                     </span>
                   </div>
@@ -1559,17 +2126,21 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                   <div className="hidden lg:flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-container-low border border-white/5">
                     <span className="w-1.5 h-1.5 rounded-full bg-secondary animate-pulse"></span>
                     <span className="text-[10px] text-secondary uppercase tracking-widest font-bold">
-                      Solo Lectura - Protección Anti-Descarga
+                      {isCurrentFilePrintableMap
+                        ? "Impresión Habilitada - Protección Anti-Descarga"
+                        : "Solo Lectura - Protección Anti-Descarga"}
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-container-high border border-white/5 text-xs">
-                    <span className="material-symbols-outlined text-[15px] text-tertiary" style={{ fontVariationSettings: "'FILL' 1" }}>
-                      star
-                    </span>
-                    <strong className="text-primary font-extrabold">{totalScore}</strong>
-                    <span className="text-on-surface-variant">pts total</span>
-                  </div>
+                  {hasScenarios && (
+                    <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-container-high border border-white/5 text-xs">
+                      <span className="material-symbols-outlined text-[15px] text-tertiary" style={{ fontVariationSettings: "'FILL' 1" }}>
+                        star
+                      </span>
+                      <strong className="text-primary font-extrabold">{totalScore}</strong>
+                      <span className="text-on-surface-variant">pts total</span>
+                    </div>
+                  )}
 
                   <button
                     type="button"
@@ -1586,42 +2157,66 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
             {/* Sub-Header / Tool Bar Strip */}
             <div className="w-full bg-surface-container-lowest/80 backdrop-blur-md px-6 lg:px-12 py-2 border-b border-white/5 shadow-sm">
               <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-                {/* Left: File metadata & scenario indicator */}
+                {/* Left: File metadata & course/scenario indicator */}
                 <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-wrap">
                   <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-secondary-container text-on-secondary-container text-xs font-semibold">
                     <span className="material-symbols-outlined text-[16px]">
-                      {selectedFile?.fileType?.includes("video") ? "smart_display" : "record_voice_over"}
+                      {selectedFile?.fileType?.includes("video")
+                        ? "smart_display"
+                        : selectedFile
+                        ? "description"
+                        : "menu_book"}
                     </span>
-                    <span className="truncate max-w-[160px] sm:max-w-xs">
-                      {selectedFile?.name || "Speaking Scenarios Guide"}
+                    <span className="truncate max-w-[180px] sm:max-w-xs">
+                      {selectedFile?.name || selectedCourse.nombre}
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-1.5 bg-surface-container-high rounded-full px-3 py-1 text-xs border border-white/5">
-                    <span className="text-on-surface-variant">Escenario:</span>
-                    <strong className="text-primary">
-                      {activeScenario.num} / {activeScenariosList.length}
-                    </strong>
-                    <span className="text-outline">•</span>
-                    <span className="text-secondary font-semibold">{activeScenario.title}</span>
-                  </div>
+                  {hasScenarios && activeScenario ? (
+                    <div className="flex items-center gap-1.5 bg-surface-container-high rounded-full px-3 py-1 text-xs border border-white/5">
+                      <span className="text-on-surface-variant">Escenario:</span>
+                      <strong className="text-primary">
+                        {activeScenario.num} / {activeScenariosList.length}
+                      </strong>
+                      <span className="text-outline">•</span>
+                      <span className="text-secondary font-semibold">{activeScenario.title}</span>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5 bg-surface-container-high rounded-full px-3 py-1 text-xs border border-white/5">
+                      <strong className="text-primary truncate max-w-[180px] sm:max-w-xs">
+                        {selectedCourse.nombre}
+                      </strong>
+                      {(selectedCourse.categoria || selectedCourse.subcategoria) && (
+                        <>
+                          <span className="text-outline">•</span>
+                          <span className="text-secondary font-semibold truncate max-w-[180px]">
+                            {selectedCourse.categoria || selectedCourse.subcategoria}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
 
-                {/* Right: View Switcher */}
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setViewFormat((vf) => (vf === "interactive" ? "embed" : "interactive"))}
-                    className="px-3.5 py-1 rounded-full bg-surface-container-high text-on-surface hover:bg-surface-container-highest transition-colors text-xs font-semibold flex items-center gap-1.5 border border-white/5"
-                  >
-                    <span className="material-symbols-outlined text-[16px] text-primary">
-                      {viewFormat === "interactive" ? "visibility" : "layers"}
-                    </span>
-                    <span>
-                      {viewFormat === "interactive" ? "Ver Documento PDF Original" : "Ver Escenarios Interactivos"}
-                    </span>
-                  </button>
-                </div>
+                {/* Right: View Switcher (solo si el curso tiene escenarios cargados) */}
+                {hasScenarios && selectedFile?.url && (
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setViewFormat((vf) => (vf === "interactive" ? "embed" : "interactive"))}
+                      className="px-3.5 py-1 rounded-full bg-surface-container-high text-on-surface hover:bg-surface-container-highest transition-colors text-xs font-semibold flex items-center gap-1.5 border border-white/5"
+                    >
+                      <span className="material-symbols-outlined text-[16px] text-primary">
+                        {viewFormat === "interactive" ? "visibility" : "layers"}
+                      </span>
+                      <span>
+                        {viewFormat === "interactive"
+                          ? `Ver ${selectedFile?.name || "Material Original"}`
+                          : `Ver Escenarios (${activeScenariosList.length})`}
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1645,37 +2240,46 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                       }}
                     >
                       <div className="absolute inset-0 bg-gradient-to-t from-surface-container via-surface-container/40 to-transparent"></div>
-                      <div className="absolute top-3 left-3">
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-container-lowest/80 backdrop-blur-md text-secondary text-[10px] font-bold tracking-wider uppercase border border-white/10">
-                          {selectedCourse.categoria || "B1 / B2 • British English"}
-                        </span>
-                      </div>
+                      {(selectedCourse.categoria || selectedCourse.subcategoria) && (
+                        <div className="absolute top-3 left-3">
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-container-lowest/80 backdrop-blur-md text-secondary text-[10px] font-bold tracking-wider uppercase border border-white/10">
+                            {selectedCourse.categoria || selectedCourse.subcategoria}
+                          </span>
+                        </div>
+                      )}
                       <div className="absolute bottom-3 left-3 right-3">
-                        <span className="text-lg font-extrabold text-on-surface tracking-tight leading-snug drop-shadow-md">
+                        <span className="text-lg font-extrabold text-on-surface tracking-tight leading-snug drop-shadow-md block">
                           {selectedCourse.nombre}
                         </span>
+                        {selectedCourse.subcategoria && selectedCourse.subcategoria !== selectedCourse.categoria && (
+                          <span className="text-[11px] font-semibold text-secondary/90 drop-shadow-sm block mt-0.5">
+                            {selectedCourse.subcategoria}
+                          </span>
+                        )}
                       </div>
                     </div>
 
                     {/* Learning Objectives */}
-                    <div className="flex flex-col gap-2">
-                      <span className="text-[11px] uppercase tracking-wider text-outline font-bold">
-                        Objetivos del Curso
-                      </span>
-                      <ul className="flex flex-col gap-2.5">
-                        {parseDescriptionList(selectedCourse.descripcion).map((obj, oIdx) => (
-                          <li key={oIdx} className="flex items-start gap-2 text-xs text-on-surface-variant">
-                            <span
-                              className="material-symbols-outlined text-primary text-[18px] shrink-0 mt-0.5"
-                              style={{ fontVariationSettings: "'FILL' 1" }}
-                            >
-                              check_circle
-                            </span>
-                            <span className="leading-relaxed">{obj}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
+                    {parseDescriptionList(selectedCourse.descripcion).length > 0 && (
+                      <div className="flex flex-col gap-2">
+                        <span className="text-[11px] uppercase tracking-wider text-outline font-bold">
+                          Objetivos del Curso
+                        </span>
+                        <ul className="flex flex-col gap-2.5">
+                          {parseDescriptionList(selectedCourse.descripcion).map((obj, oIdx) => (
+                            <li key={oIdx} className="flex items-start gap-2 text-xs text-on-surface-variant">
+                              <span
+                                className="material-symbols-outlined text-primary text-[18px] shrink-0 mt-0.5"
+                                style={{ fontVariationSettings: "'FILL' 1" }}
+                              >
+                                check_circle
+                              </span>
+                              <span className="leading-relaxed">{obj}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </div>
 
                   {/* Archivos y Recursos del Curso */}
@@ -1685,7 +2289,8 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                         Archivos y Recursos
                       </span>
                       <span className="text-[10px] font-bold text-primary uppercase">
-                        {selectedCourse.archivos?.length || 4} Materiales
+                        {selectedCourse.archivos?.length || 0}{" "}
+                        {(selectedCourse.archivos?.length || 0) === 1 ? "Material" : "Materiales"}
                       </span>
                     </div>
 
@@ -1694,7 +2299,10 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                         const isCurrent = selectedFile?.name === archivo.name;
                         const isVideo = archivo.fileType?.includes("video") || archivo.name?.toLowerCase().endsWith(".mp4");
                         const isAudio = archivo.fileType?.includes("audio") || archivo.name?.toLowerCase().endsWith(".mp3");
-                        const canDownloadWord = isWordFile(archivo);
+                        const canPrintMap = isPrintableMapFile(archivo, selectedCourse);
+                        const canDownloadWord = !canPrintMap && isWordFile(archivo);
+                        const fileKey = archivo.url || archivo.name || `file-${aIdx}`;
+                        const isPrintingThis = printingFileKey === fileKey;
 
                         return (
                           <div
@@ -1731,6 +2339,8 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                   <span>•</span>
                                   {canDownloadWord ? (
                                     <span className="text-emerald-400 font-bold">Word Descargable</span>
+                                  ) : canPrintMap ? (
+                                    <span className="text-sky-300 font-bold">Imprimible • Sin descarga</span>
                                   ) : (
                                     <span className="text-amber-300/90 font-semibold">Solo ver en web</span>
                                   )}
@@ -1757,6 +2367,19 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                 >
                                   <span className="material-symbols-outlined text-[14px]">download</span>
                                   <span>Descargar</span>
+                                </button>
+                              ) : canPrintMap ? (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(printingFileKey)}
+                                  onClick={(e) => handlePrintMapFile(e, archivo)}
+                                  title="Imprimir mapa (descarga deshabilitada)"
+                                  className="px-2.5 py-1 rounded-xl bg-sky-500/20 hover:bg-sky-500/35 disabled:opacity-60 text-sky-200 border border-sky-400/35 text-[10px] font-bold flex items-center gap-1 transition-colors"
+                                >
+                                  <span className={`material-symbols-outlined text-[14px] ${isPrintingThis ? "animate-spin" : ""}`}>
+                                    {isPrintingThis ? "progress_activity" : "print"}
+                                  </span>
+                                  <span>{isPrintingThis ? "Preparando..." : "Imprimir"}</span>
                                 </button>
                               ) : (
                                 <span
@@ -1788,7 +2411,9 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                     <div>
                       <span className="text-lg font-bold block leading-tight">💬 Conversar con Tutor IA</span>
                       <p className="text-xs text-white/85 mt-1.5 leading-relaxed">
-                        Practica libremente cualquiera de los 15 escenarios con corrección en vivo.
+                        {hasScenarios
+                          ? `Practica libremente los ${activeScenariosList.length} escenarios y contenidos de ${selectedCourse?.nombre || "este curso"} con corrección personalizada en vivo.`
+                          : `Resuelve dudas y practica los contenidos de ${selectedCourse?.nombre || "este curso"} con corrección personalizada en vivo.`}
                       </p>
                     </div>
                     <button
@@ -1842,20 +2467,23 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                             </span>
                             <span>{isViewerExpanded ? "Salir" : "Pantalla completa"}</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setIsViewerExpanded(false);
-                              setSelectedFile(
-                                (selectedCourse.archivos || []).find(
-                                  (f) => !f.fileType?.includes("video")
-                                ) || null
-                              );
-                            }}
-                            className="text-primary hover:underline font-bold"
-                          >
-                            Volver a los 15 Escenarios Interactivos &rarr;
-                          </button>
+                          {hasScenarios && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsViewerExpanded(false);
+                                setSelectedFile(
+                                  (selectedCourse.archivos || []).find(
+                                    (f) => !f.fileType?.includes("video")
+                                  ) || null
+                                );
+                                setViewFormat("interactive");
+                              }}
+                              className="text-primary hover:underline font-bold"
+                            >
+                              Ver Escenarios ({activeScenariosList.length}) &rarr;
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1864,13 +2492,19 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                        const url = selectedFile.url;
                        const nm = String(selectedFile.name || url).toLowerCase();
                        const ft = String(selectedFile.fileType || "").toLowerCase();
-                       const canDownloadWord = isWordFile(selectedFile);
-                       const isPdf = ft.includes("pdf") || nm.endsWith(".pdf");
-                       const isImg = ft.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg)$/.test(nm);
-                       const isAud = ft.includes("audio") || /\.(mp3|wav|ogg|m4a)$/.test(nm);
-                       const isOffice = /\.(pptx?|docx?|xlsx?)$/.test(nm) || ft.includes("presentation") || ft.includes("powerpoint") || ft.includes("word") || ft.includes("excel") || ft.includes("spreadsheet");
+                       const canPrintMap = isPrintableMapFile(selectedFile, selectedCourse);
+                       const canDownloadWord = !canPrintMap && isWordFile(selectedFile);
+                       const isPdf = isPdfDocument(selectedFile);
+                       const isImg = isImageDocument(selectedFile);
+                       const isAud = ft.includes("audio") || /\.(mp3|wav|ogg|m4a)(\?|$|#)/.test(nm);
+                       const isOffice = isOfficeDocument(selectedFile);
                        const isLocalUrl = /^(https?:\/\/)?(localhost|127\.0\.0\.1|192\.168\.|10\.)/.test(url);
                        const isData = url.startsWith("data:");
+                       const currentFileKey = selectedFile.url || selectedFile.name || "map";
+                       const isPrintingCurrent = printingFileKey === currentFileKey;
+                       const pdfViewerSrc = url.includes("#")
+                         ? url
+                         : `${url}#toolbar=0&navpanes=0&scrollbar=1&view=FitH`;
                        let content;
                        if (isImg) {
                          content = (
@@ -1898,7 +2532,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                          content = (
                            <div className="relative w-full h-full rounded-2xl overflow-hidden border border-white/5 bg-white">
                              <iframe
-                               src={`${url}#toolbar=0&navpanes=0&scrollbar=1&view=FitH`}
+                               src={pdfViewerSrc}
                                className="w-full h-full border-0"
                                title={selectedFile.name}
                              />
@@ -1993,6 +2627,25 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                    <span className="material-symbols-outlined text-[14px]">download</span>
                                    <span>Descargar Word</span>
                                  </button>
+                               ) : canPrintMap ? (
+                                 <>
+                                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-surface-container-high border border-white/10 text-[10px] font-semibold text-on-surface-variant">
+                                     <span className="material-symbols-outlined text-[13px] text-emerald-400">lock</span>
+                                     Solo impresión (Descarga prohibida)
+                                   </span>
+                                   <button
+                                     type="button"
+                                     disabled={Boolean(printingFileKey)}
+                                     onClick={(e) => handlePrintMapFile(e, selectedFile)}
+                                     title="Imprimir mapa (descarga deshabilitada)"
+                                     className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-primary-container hover:bg-primary disabled:opacity-60 border border-primary/50 text-[11px] font-bold text-white shadow-[0_0_12px_rgba(124,58,237,0.35)] transition-colors"
+                                   >
+                                     <span className={`material-symbols-outlined text-[15px] ${isPrintingCurrent ? "animate-spin" : ""}`}>
+                                       {isPrintingCurrent ? "progress_activity" : "print"}
+                                     </span>
+                                     <span>{isPrintingCurrent ? "Preparando..." : "Imprimir"}</span>
+                                   </button>
+                                 </>
                                ) : (
                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-surface-container-high border border-white/10 text-[10px] font-semibold text-on-surface-variant">
                                    <span className="material-symbols-outlined text-[13px] text-emerald-400">lock</span>
@@ -2010,17 +2663,19 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                  </span>
                                  <span>{isViewerExpanded ? "Salir" : "Pantalla completa"}</span>
                                </button>
-                               <button
-                                 type="button"
-                                 onClick={() => {
-                                   setIsViewerExpanded(false);
-                                   setViewFormat("interactive");
-                                 }}
-                                 className="text-primary hover:underline font-bold text-xs flex items-center gap-1"
-                               >
-                                 <span>Volver a Escenarios</span>
-                                 <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
-                               </button>
+                               {hasScenarios && (
+                                 <button
+                                   type="button"
+                                   onClick={() => {
+                                     setIsViewerExpanded(false);
+                                     setViewFormat("interactive");
+                                   }}
+                                   className="text-primary hover:underline font-bold text-xs flex items-center gap-1"
+                                 >
+                                   <span>Ver Escenarios</span>
+                                   <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
+                                 </button>
+                               )}
                              </div>
                            </div>
                            <div className="relative flex-1 min-h-0">
@@ -2032,7 +2687,55 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                          </div>
                        );
                      })()
-                   ) : (
+                    ) : !hasScenarios || !activeScenario || !activeQuestionObj ? (
+                      <div className="w-full max-w-[680px] mx-auto flex flex-col gap-4 pb-8">
+                        <div className="relative bg-surface-container rounded-3xl px-6 py-8 text-center overflow-hidden border border-white/10 shadow-xl">
+                          {(selectedCourse?.categoria || selectedCourse?.subcategoria) && (
+                            <p className="text-[11px] tracking-[2.5px] uppercase text-secondary font-bold mb-1.5">
+                              {[selectedCourse?.categoria, selectedCourse?.subcategoria].filter(Boolean).join(" · ")}
+                            </p>
+                          )}
+                          <h1 className="text-2xl sm:text-3xl font-extrabold text-on-surface leading-tight mb-3">
+                            <span className="text-transparent bg-clip-text bg-gradient-to-r from-primary via-secondary to-tertiary">
+                              {selectedCourse?.nombre}
+                            </span>
+                          </h1>
+                          {parseDescriptionList(selectedCourse?.descripcion).length > 0 && (
+                            <ul className="text-left max-w-lg mx-auto flex flex-col gap-2 mt-4 mb-6">
+                              {parseDescriptionList(selectedCourse?.descripcion).map((obj, idx) => (
+                                <li key={idx} className="flex items-start gap-2 text-xs text-on-surface-variant">
+                                  <span className="material-symbols-outlined text-primary text-[16px] shrink-0 mt-0.5">
+                                    check_circle
+                                  </span>
+                                  <span>{obj}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          <div className="flex items-center justify-center gap-3 flex-wrap mt-2">
+                            {selectedCourse?.archivos?.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedFile(selectedCourse.archivos[0]);
+                                  setViewFormat("embed");
+                                }}
+                                className="px-5 py-2.5 rounded-full bg-surface-container-high hover:bg-surface-container-highest text-on-surface text-xs font-bold border border-white/10 transition-colors"
+                              >
+                                Ver {selectedCourse.archivos[0]?.name || "Material del Curso"}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={handleOpenAiModal}
+                              className="px-5 py-2.5 rounded-full bg-primary-container hover:bg-primary text-white text-xs font-bold shadow-[0_0_16px_rgba(124,58,237,0.4)] transition-all"
+                            >
+                              Practicar {selectedCourse?.nombre} con Tutor IA
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
                     <div className="w-full max-w-[680px] mx-auto flex flex-col gap-3 pb-8">
                       {/* ── 1. HERO ── */}
                       <div className="relative bg-surface-container rounded-3xl px-6 py-7 text-center overflow-hidden border border-white/10 shadow-xl">
@@ -2043,16 +2746,18 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                           absolute -bottom-10 -left-10 w-32 h-32 rounded-full bg-secondary-container/25 blur-2xl pointer-events-none
                         "></div>
 
-                        <p className="text-[11px] tracking-[2.5px] uppercase text-secondary font-bold mb-1.5 relative z-10">
-                          B1 / B2 · British English
-                        </p>
+                        {(selectedCourse?.subcategoria || selectedCourse?.categoria) && (
+                          <p className="text-[11px] tracking-[2.5px] uppercase text-secondary font-bold mb-1.5 relative z-10">
+                            {selectedCourse?.subcategoria || selectedCourse?.categoria}
+                          </p>
+                        )}
                         <p className="text-xs font-bold text-on-surface-variant tracking-[1.5px] uppercase mb-1 relative z-10">
-                          {activeScenariosList.length} Speaking Scenarios for
+                          {activeScenariosList.length} {activeScenariosList.length === 1 ? "Escenario Interactivo" : "Escenarios Interactivos"}
+                          {selectedCourse?.categoria ? ` · ${selectedCourse.categoria}` : ""}
                         </p>
                         <h1 className="text-2xl sm:text-3xl font-extrabold text-on-surface leading-tight mb-1.5 relative z-10">
-                          Travel{" "}
                           <span className="text-transparent bg-clip-text bg-gradient-to-r from-primary via-secondary to-tertiary">
-                            &amp; Daily Life
+                            {selectedCourse?.nombre}
                           </span>
                         </h1>
                         <p className="text-xs text-on-surface-variant mb-4 relative z-10">
@@ -2171,7 +2876,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                               {activeScenario.title}
                             </h2>
                             <div className="flex gap-1.5 flex-wrap justify-center mt-1">
-                              {activeScenario.topics.slice(0, 4).map((t, tIdx) => (
+                              {(activeScenario.topics || []).slice(0, 4).map((t, tIdx) => (
                                 <span
                                   key={tIdx}
                                   className="text-[10px] px-3 py-0.5 rounded-full bg-surface-container-lowest/60 border border-white/10 text-on-surface-variant font-semibold"
@@ -2197,12 +2902,16 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
 
                             {/* Tag Row */}
                             <div className="flex gap-2 flex-wrap items-center">
-                              <span className="text-[10px] px-3 py-1 rounded-full font-bold uppercase tracking-wider bg-primary-container/25 text-primary border border-primary/30">
-                                B1/B2
-                              </span>
-                              <span className="text-[10px] px-3 py-1 rounded-full font-bold uppercase tracking-wider bg-secondary-container/30 text-secondary border border-secondary/30">
-                                Speaking
-                              </span>
+                              {selectedCourse?.subcategoria && (
+                                <span className="text-[10px] px-3 py-1 rounded-full font-bold uppercase tracking-wider bg-primary-container/25 text-primary border border-primary/30">
+                                  {selectedCourse.subcategoria.split("·")[0].trim()}
+                                </span>
+                              )}
+                              {selectedCourse?.categoria && (
+                                <span className="text-[10px] px-3 py-1 rounded-full font-bold uppercase tracking-wider bg-secondary-container/30 text-secondary border border-secondary/30">
+                                  {selectedCourse.categoria}
+                                </span>
+                              )}
                               <span className="text-[10px] px-3 py-1 rounded-full font-bold uppercase tracking-wider bg-surface-container-lowest text-on-surface-variant border border-white/10 ml-auto">
                                 Q {currentQ + 1} / {activeScenario.questions.length}
                               </span>
@@ -2259,7 +2968,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                 Key vocabulary
                               </span>
                               <div className="flex gap-2 flex-wrap">
-                                {activeQuestionObj.vocab.map((v, vIdx) => (
+                                {(activeQuestionObj.vocab || []).map((v, vIdx) => (
                                   <button
                                     key={vIdx}
                                     type="button"
@@ -2341,8 +3050,12 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                 disabled={isAnalyzingFeedback}
                                 className="px-4 py-2.5 rounded-xl text-xs font-semibold bg-surface-container-low hover:bg-surface-container-high text-on-surface border border-white/10 flex items-center gap-1.5 transition-colors disabled:opacity-40"
                               >
-                                <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
-                                <span>Next</span>
+                                <span className="material-symbols-outlined text-[16px]">
+                                  {currentQ === scenarioQuestions.length - 1 ? "assessment" : "arrow_forward"}
+                                </span>
+                                <span>
+                                  {currentQ === scenarioQuestions.length - 1 ? "Finalizar y ver reporte" : "Next"}
+                                </span>
                               </button>
 
                               <button
@@ -2386,8 +3099,15 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                         )}
 
                         {feedbackError && (
-                          <div className="rounded-2xl border border-error/40 bg-error-container/20 p-4 text-xs text-error">
-                            <strong>Note:</strong> {feedbackError}
+                          <div className="rounded-2xl border border-error/40 bg-error-container/20 p-4 text-xs text-error flex items-center justify-between gap-3 flex-wrap">
+                            <span><strong>Nota:</strong> {feedbackError}</span>
+                            <button
+                              type="button"
+                              onClick={getAIFeedback}
+                              className="px-3 py-1.5 rounded-xl bg-primary-container text-white font-bold text-[11px] hover:bg-inverse-primary transition-colors"
+                            >
+                              Reintentar evaluación
+                            </button>
                           </div>
                         )}
 
@@ -2415,6 +3135,17 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                 </div>
                               </div>
                             </div>
+
+                            {feedbackData.fb.transcribed_text && (
+                              <div className="rounded-2xl bg-surface-container-lowest/80 border border-white/10 px-4 py-3">
+                                <div className="text-[10px] tracking-[1.5px] uppercase text-secondary font-extrabold mb-1">
+                                  Tu respuesta analizada · Your spoken answer
+                                </div>
+                                <p className="text-xs text-on-surface italic leading-relaxed">
+                                  &ldquo;{feedbackData.fb.transcribed_text}&rdquo;
+                                </p>
+                              </div>
+                            )}
 
                             {/* 4 Criteria Grid */}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2480,17 +3211,162 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                       {item.comment_es}
                                     </div>
                                     {isPron && item.specific_words && (
-                                      <div className="text-[11px] text-tertiary italic mt-1.5 flex items-center gap-1">
-                                        <span className="material-symbols-outlined text-[13px]">info</span>
-                                        <span>
-                                          Words to practise: <em>{item.specific_words}</em>
-                                        </span>
+                                      <div className="mt-2 pt-2 border-t border-white/10">
+                                        <div className="text-[10px] uppercase tracking-wider text-tertiary font-bold mb-1.5 flex items-center gap-1">
+                                          <span className="material-symbols-outlined text-[13px]">record_voice_over</span>
+                                          <span>Palabras a practicar (toca para escuchar)</span>
+                                        </div>
+                                        <div className="flex flex-wrap gap-1.5">
+                                          {String(item.specific_words)
+                                            .split(/[,;•\n]+/)
+                                            .map((w) => w.replace(/^['"`\s-]+|['"`\s.]+$/g, "").trim())
+                                            .filter(Boolean)
+                                            .map((word, wIdx) => (
+                                              <button
+                                                key={wIdx}
+                                                type="button"
+                                                onClick={() => speakText(word, `q-pron-${wIdx}`)}
+                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-surface-container-lowest/90 hover:bg-primary-container/40 border border-primary/30 text-[11px] font-semibold text-on-surface transition-colors"
+                                              >
+                                                <span className="material-symbols-outlined text-[13px] text-primary">volume_up</span>
+                                                <span>{word}</span>
+                                              </button>
+                                            ))}
+                                        </div>
                                       </div>
                                     )}
                                   </div>
                                 );
                               })}
                             </div>
+
+                            {/* Detailed Grammar Errors */}
+                            {Array.isArray(feedbackData.fb.grammar_errors) && feedbackData.fb.grammar_errors.length > 0 && (
+                              <div>
+                                <div className="text-[10px] tracking-[1.5px] uppercase text-secondary font-extrabold mb-1.5 flex items-center gap-1">
+                                  <span className="material-symbols-outlined text-[14px]">rule</span>
+                                  <span>Errores gramaticales detectados</span>
+                                </div>
+                                <div className="space-y-2">
+                                  {feedbackData.fb.grammar_errors.map((err, idx) => (
+                                    <div
+                                      key={idx}
+                                      className="bg-surface-container-low rounded-2xl p-3.5 border border-white/10 flex flex-col gap-1.5"
+                                    >
+                                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                                        {err.incorrect && (
+                                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-400/25 line-through">
+                                            {err.incorrect}
+                                          </span>
+                                        )}
+                                        {err.incorrect && err.correct && (
+                                          <span className="text-outline font-bold">→</span>
+                                        )}
+                                        {err.correct && (
+                                          <button
+                                            type="button"
+                                            onClick={() => speakText(err.correct, `q-gram-${idx}`)}
+                                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-400/30 font-semibold transition-colors"
+                                          >
+                                            <span>{err.correct}</span>
+                                            <span className="material-symbols-outlined text-[14px]">volume_up</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                      {err.rule_es && (
+                                        <p className="text-[11px] text-secondary leading-relaxed">
+                                          {err.rule_es}
+                                        </p>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Detailed Pronunciation Words */}
+                            {Array.isArray(feedbackData.fb.pronunciation_details) &&
+                              feedbackData.fb.pronunciation_details.length > 0 && (
+                                <div>
+                                  <div className="text-[10px] tracking-[1.5px] uppercase text-secondary font-extrabold mb-1.5 flex items-center gap-1">
+                                    <span className="material-symbols-outlined text-[14px]">graphic_eq</span>
+                                    <span>Detalle de pronunciación</span>
+                                  </div>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                    {feedbackData.fb.pronunciation_details.map((p, idx) => (
+                                      <div
+                                        key={idx}
+                                        className="bg-surface-container-low rounded-2xl p-3 border border-white/10 flex flex-col gap-1"
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => speakText(p.word, `q-pdet-${idx}`)}
+                                          className="self-start inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-primary-container/25 hover:bg-primary-container/45 border border-primary/30 text-xs font-bold text-on-surface transition-colors"
+                                        >
+                                          <span className="material-symbols-outlined text-[14px] text-primary">volume_up</span>
+                                          <span>{p.word}</span>
+                                        </button>
+                                        {p.tip_es && (
+                                          <p className="text-[11px] text-secondary leading-relaxed">{p.tip_es}</p>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                            {/* Target Vocabulary Usage */}
+                            {feedbackData.fb.vocabulary_feedback &&
+                              (feedbackData.fb.vocabulary_feedback.used_target?.length > 0 ||
+                                feedbackData.fb.vocabulary_feedback.missed_target?.length > 0 ||
+                                feedbackData.fb.vocabulary_feedback.suggestion_es) && (
+                                <div>
+                                  <div className="text-[10px] tracking-[1.5px] uppercase text-secondary font-extrabold mb-1.5 flex items-center gap-1">
+                                    <span className="material-symbols-outlined text-[14px]">menu_book</span>
+                                    <span>Vocabulario clave del ejercicio</span>
+                                  </div>
+                                  <div className="bg-surface-container-low rounded-2xl p-3.5 border border-white/10 space-y-2">
+                                    {feedbackData.fb.vocabulary_feedback.used_target?.length > 0 && (
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="text-[10px] uppercase tracking-wider font-bold text-emerald-300 mr-1">
+                                          Usado:
+                                        </span>
+                                        {feedbackData.fb.vocabulary_feedback.used_target.map((w, i) => (
+                                          <span
+                                            key={i}
+                                            className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-[11px] font-semibold text-emerald-200"
+                                          >
+                                            ✓ {w}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    )}
+                                    {feedbackData.fb.vocabulary_feedback.missed_target?.length > 0 && (
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="text-[10px] uppercase tracking-wider font-bold text-amber-300 mr-1">
+                                          Por incorporar:
+                                        </span>
+                                        {feedbackData.fb.vocabulary_feedback.missed_target.map((w, i) => (
+                                          <button
+                                            key={i}
+                                            type="button"
+                                            onClick={() => speakText(w, `q-vmiss-${i}`)}
+                                            className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-[11px] font-semibold text-amber-200 transition-colors"
+                                          >
+                                            <span>{w}</span>
+                                            <span className="material-symbols-outlined text-[12px]">volume_up</span>
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                    {feedbackData.fb.vocabulary_feedback.suggestion_es && (
+                                      <p className="text-[11px] text-secondary leading-relaxed">
+                                        {feedbackData.fb.vocabulary_feedback.suggestion_es}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
 
                             {/* Overall · Resumen */}
                             <div>
@@ -2515,8 +3391,20 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                 <span>Key correction · Corrección clave</span>
                               </div>
                               <div className="bg-surface-container-low rounded-2xl p-3.5 border border-white/10">
-                                <div className="text-xs text-on-surface leading-relaxed mb-1.5">
-                                  {feedbackData.fb.correction_en}
+                                <div className="flex items-start justify-between gap-2 mb-1.5">
+                                  <div className="text-xs text-on-surface leading-relaxed">
+                                    {feedbackData.fb.correction_en}
+                                  </div>
+                                  {feedbackData.fb.correction_en && (
+                                    <button
+                                      type="button"
+                                      onClick={() => speakText(feedbackData.fb.correction_en, "q-key-corr")}
+                                      className="shrink-0 p-1.5 rounded-lg bg-primary-container/25 hover:bg-primary-container/45 text-primary transition-colors"
+                                      title="Escuchar versión corregida"
+                                    >
+                                      <span className="material-symbols-outlined text-[16px]">volume_up</span>
+                                    </button>
+                                  )}
                                 </div>
                                 <div className="text-xs text-secondary italic leading-relaxed pt-1.5 border-t border-dashed border-white/10">
                                   {feedbackData.fb.correction_es}
@@ -2547,41 +3435,525 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                       {showScSummary && (
                         <div
                           ref={summaryCardRef}
-                          className="rounded-3xl bg-gradient-to-br from-surface-container via-surface-container-low to-primary-container/20 border border-primary/30 p-7 text-center shadow-2xl"
+                          className="rounded-3xl bg-gradient-to-br from-surface-container via-surface-container-low to-primary-container/20 border border-primary/30 p-6 sm:p-7 shadow-2xl flex flex-col gap-6"
                         >
-                          <p className="text-5xl mb-2">{activeScenario.emoji}</p>
-                          <h2 className="text-2xl font-extrabold text-on-surface mb-1">
-                            {activeScenario.num}. {activeScenario.title}
-                          </h2>
-                          <p className="text-xs text-secondary italic mb-1">
-                            {summaryMedalInfo.emo} {summaryMedalInfo.en} · {summaryMedalInfo.es}
-                          </p>
-                          <p className="text-xs text-on-surface-variant mb-4">Scenario complete!</p>
+                          {/* Header Hero */}
+                          <div className="text-center pb-5 border-b border-white/10">
+                            <p className="text-4xl mb-2">{activeScenario.emoji}</p>
+                            <h2 className="text-2xl font-extrabold text-on-surface mb-1">
+                              {activeScenario.num}. {activeScenario.title}
+                            </h2>
+                            <p className="text-xs text-secondary italic mb-3">
+                              {summaryMedalInfo.emo} {summaryMedalInfo.en} · {summaryMedalInfo.es}
+                            </p>
 
-                          <div className="text-5xl font-extrabold text-primary leading-none mb-1">
-                            {scAvgScore}
-                          </div>
-                          <div className="text-[10px] text-secondary tracking-[1.5px] uppercase font-bold mb-5">
-                            average score / 100
+                            <div className="flex items-end justify-center gap-2 mb-1">
+                              <span className="text-5xl font-extrabold text-primary leading-none">
+                                {scAvgScore}
+                              </span>
+                              <span className="text-lg text-outline font-bold pb-1">/ 100</span>
+                            </div>
+                            <div className="text-[10px] text-secondary tracking-[1.5px] uppercase font-bold mb-4">
+                              {evaluatedCount} de {scenarioQuestions.length} preguntas evaluadas
+                            </div>
+
+                            {/* Interactive Q1..Qn Cards */}
+                            <div className="flex gap-2.5 justify-center flex-wrap">
+                              {scenarioQuestions.map((_, i) => {
+                                const entry = qFeedbacks[`${currentSc}-${i}`];
+                                const score = entry?.total ?? currentScScores[i];
+                                const hasScore = score !== undefined;
+                                const isExpanded = expandedSummaryQ === i;
+                                const scoreTone = !hasScore
+                                  ? "text-outline"
+                                  : score >= 80
+                                  ? "text-emerald-300"
+                                  : score >= 60
+                                  ? "text-amber-300"
+                                  : "text-rose-300";
+
+                                return (
+                                  <button
+                                    key={i}
+                                    type="button"
+                                    onClick={() => {
+                                      if (!hasScore) {
+                                        goToQ(i);
+                                      } else {
+                                        setExpandedSummaryQ(isExpanded ? null : i);
+                                      }
+                                    }}
+                                    className={`rounded-2xl px-4 py-2.5 border min-w-[82px] transition-all text-center ${
+                                      isExpanded
+                                        ? "bg-primary-container/30 border-primary/60 shadow-md"
+                                        : hasScore
+                                        ? "bg-surface-container-low hover:bg-surface-container-high border-white/10"
+                                        : "bg-surface-container-lowest/70 hover:border-primary/40 border-dashed border-white/15"
+                                    }`}
+                                    title={hasScore ? "Ver detalle de esta pregunta" : "Ir a grabar esta pregunta"}
+                                  >
+                                    <div className={`text-lg font-extrabold ${scoreTone}`}>
+                                      {hasScore ? score : "—"}
+                                    </div>
+                                    <div className="text-[10px] text-on-surface-variant uppercase tracking-wider font-bold">
+                                      Q{i + 1} · {hasScore ? (isExpanded ? "Ocultar" : "Ver") : "Grabar"}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
                           </div>
 
-                          <div className="flex gap-3 justify-center mb-6">
-                            {activeScenario.questions.map((_, i) => (
-                              <div
-                                key={i}
-                                className="bg-surface-container-low rounded-2xl px-4 py-2.5 border border-white/10 min-w-[70px]"
-                              >
-                                <div className="text-lg font-extrabold text-primary">
-                                  {currentScScores[i] !== undefined ? currentScScores[i] : "—"}
-                                </div>
-                                <div className="text-[10px] text-on-surface-variant uppercase tracking-wider font-bold">
-                                  Q{i + 1}
+                          {/* Expanded Single-Question Detail Drawer */}
+                          {expandedSummaryQ !== null && qFeedbacks[`${currentSc}-${expandedSummaryQ}`]?.fb && (
+                            <div className="rounded-2xl bg-surface-container-lowest/90 border border-primary/35 p-4 text-left space-y-3">
+                              {(() => {
+                                const qObj = scenarioQuestions[expandedSummaryQ];
+                                const qEntry = qFeedbacks[`${currentSc}-${expandedSummaryQ}`];
+                                const qFb = qEntry.fb;
+                                return (
+                                  <>
+                                    <div className="flex items-start justify-between gap-3 flex-wrap">
+                                      <div>
+                                        <span className="text-[10px] uppercase tracking-widest font-extrabold text-primary">
+                                          Detalle de Q{expandedSummaryQ + 1} · {qEntry.total}/100
+                                        </span>
+                                        <p className="text-xs font-bold text-on-surface mt-0.5">{qObj?.q}</p>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => goToQ(expandedSummaryQ)}
+                                        className="px-3 py-1.5 rounded-xl bg-primary-container hover:bg-inverse-primary text-white text-[11px] font-bold flex items-center gap-1 transition-colors"
+                                      >
+                                        <span className="material-symbols-outlined text-[14px]">mic</span>
+                                        <span>Repetir Q{expandedSummaryQ + 1}</span>
+                                      </button>
+                                    </div>
+                                    {qFb.transcribed_text && (
+                                      <div className="rounded-xl bg-surface-container-low px-3 py-2 border border-white/10">
+                                        <span className="text-[10px] uppercase tracking-wider text-secondary font-bold block mb-0.5">
+                                          Tu respuesta:
+                                        </span>
+                                        <p className="text-xs text-on-surface italic">&ldquo;{qFb.transcribed_text}&rdquo;</p>
+                                      </div>
+                                    )}
+                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                      {SKILL_META.map((s) => (
+                                        <div key={s.key} className="min-w-0 overflow-hidden rounded-xl bg-surface-container-low p-2.5 border border-white/10 text-center">
+                                          <div className="text-[10px] text-secondary font-bold uppercase truncate">{s.label}</div>
+                                          <div className="text-sm font-extrabold text-on-surface">
+                                            {qFb[s.key]?.score ?? 0}<span className="text-[10px] text-outline">/25</span>
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+                                    {qFb.correction_en && (
+                                      <div className="text-xs text-on-surface">
+                                        <strong className="text-emerald-300">Corrección sugerida: </strong>
+                                        <span>{qFb.correction_en}</span>
+                                        {qFb.correction_es && (
+                                          <span className="block text-[11px] text-secondary italic mt-0.5">{qFb.correction_es}</span>
+                                        )}
+                                      </div>
+                                    )}
+                                    {qFb.pron_tip_es && (
+                                      <div className="text-xs text-secondary">
+                                        <strong className="text-pink-300">Pronunciación: </strong>
+                                        <span>{qFb.pron_tip_es}</span>
+                                      </div>
+                                    )}
+                                  </>
+                                );
+                              })()}
+                            </div>
+                          )}
+
+                          {/* EMPTY STATE: No questions evaluated yet */}
+                          {evaluatedCount === 0 ? (
+                            <div className="rounded-2xl bg-surface-container-lowest/80 border border-amber-400/30 p-5 text-left space-y-3">
+                              <div className="flex items-start gap-3">
+                                <span className="material-symbols-outlined text-amber-300 text-2xl shrink-0">tips_and_updates</span>
+                                <div className="space-y-1">
+                                  <h3 className="text-sm font-extrabold text-on-surface">
+                                    Todavía no hay respuestas evaluadas en este escenario
+                                  </h3>
+                                  <p className="text-xs text-on-surface-variant leading-relaxed">
+                                    Para recibir tu puntaje real y tu reporte completo de{" "}
+                                    <strong className="text-on-surface">pronunciación, errores gramaticales, vocabulario y plan de mejora</strong>,
+                                    graba tu respuesta con el micrófono en cada pregunta y presiona{" "}
+                                    <strong className="text-primary">Get AI feedback</strong> (o avanza después de grabar para evaluarla automáticamente).
+                                  </p>
                                 </div>
                               </div>
-                            ))}
-                          </div>
+                              <div className="flex justify-center pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => goToQ(0)}
+                                  className="px-5 py-2.5 rounded-xl text-xs font-bold bg-primary-container hover:bg-inverse-primary text-white border border-primary/40 flex items-center gap-1.5 transition-all shadow-md"
+                                >
+                                  <span className="material-symbols-outlined text-[16px]">mic</span>
+                                  <span>Grabar y evaluar Q1 ahora</span>
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex flex-col gap-5 text-left">
+                              {/* 1. 4-SKILL DIAGNOSTIC BREAKDOWN */}
+                              <div>
+                                <div className="text-[10px] tracking-[1.5px] uppercase text-secondary font-extrabold mb-2.5 flex items-center gap-1.5">
+                                  <span className="material-symbols-outlined text-[15px]">analytics</span>
+                                  <span>Diagnóstico por habilidad</span>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  {skillAverages.map((skill) => {
+                                    const isPriority = skill.key === priorityFocusKey;
+                                    const isStrength = skill.key === strongestSkillKey && skill.avg >= 18;
+                                    return (
+                                      <div
+                                        key={skill.key}
+                                        className={`min-w-0 overflow-hidden rounded-2xl p-4 border flex flex-col justify-between ${
+                                          isPriority
+                                            ? "bg-rose-500/10 border-rose-400/35"
+                                            : isStrength
+                                            ? "bg-emerald-500/10 border-emerald-400/30"
+                                            : "bg-surface-container-low border-white/10"
+                                        }`}
+                                      >
+                                        <div className="flex items-center justify-between gap-2 flex-wrap mb-2">
+                                          <span className="min-w-0 text-[10px] uppercase tracking-wider font-extrabold text-secondary flex items-center gap-1.5">
+                                            <span className="material-symbols-outlined text-[15px] shrink-0">{skill.icon}</span>
+                                            <span className="truncate">{skill.label}</span>
+                                          </span>
+                                          {isPriority && (
+                                            <span className="shrink-0 whitespace-nowrap text-[9px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-rose-500/20 text-rose-200 border border-rose-400/30">
+                                              Prioridad
+                                            </span>
+                                          )}
+                                          {!isPriority && isStrength && (
+                                            <span className="shrink-0 whitespace-nowrap text-[9px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-200 border border-emerald-400/30">
+                                              Fuerte
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="flex items-baseline justify-between gap-2">
+                                          <div className="text-2xl font-extrabold text-on-surface leading-none">
+                                            {skill.avg}
+                                            <span className="text-xs text-outline font-normal ml-0.5">/25</span>
+                                          </div>
+                                          <span className="text-[11px] font-bold text-on-surface-variant">
+                                            {skill.pct}%
+                                          </span>
+                                        </div>
+                                        <div className="h-1.5 rounded-full bg-surface-container-lowest mt-2.5 overflow-hidden">
+                                          <div
+                                            className={`h-full rounded-full ${skill.barColor}`}
+                                            style={{ width: `${skill.pct}%` }}
+                                          ></div>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
 
-                          <div className="flex gap-3 justify-center flex-wrap">
+                              {/* 2. AI EXECUTIVE COACHING SUMMARY */}
+                              {aiSummaryState.loading && (
+                                <div className="rounded-2xl bg-primary-container/15 border border-primary/30 p-4 flex items-center gap-3">
+                                  <div className="w-5 h-5 border-2 border-primary/30 border-t-primary rounded-full animate-spin shrink-0"></div>
+                                  <div>
+                                    <p className="text-xs font-bold text-on-surface">
+                                      Generando tu reporte personalizado con IA…
+                                    </p>
+                                    <p className="text-[11px] text-secondary">
+                                      Analizando patrones de pronunciación, gramática y vocabulario en tus respuestas.
+                                    </p>
+                                  </div>
+                                </div>
+                              )}
+
+                              {aiSummaryState.error && !aiSummaryState.loading && (
+                                <div className="rounded-2xl bg-surface-container-lowest/80 border border-white/10 p-3.5 flex items-center justify-between gap-3 flex-wrap">
+                                  <span className="text-[11px] text-secondary">{aiSummaryState.error}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => fetchScenarioSummary(currentSc, {}, true)}
+                                    className="px-3 py-1.5 rounded-xl bg-primary-container hover:bg-inverse-primary text-white text-[11px] font-bold transition-colors"
+                                  >
+                                    Reintentar síntesis IA
+                                  </button>
+                                </div>
+                              )}
+
+                              {aiSummary?.executive_summary_es && (
+                                <div className="rounded-2xl bg-surface-container-lowest/85 border border-primary/30 p-4 space-y-3">
+                                  <div className="text-[10px] tracking-[1.5px] uppercase text-primary font-extrabold flex items-center gap-1.5">
+                                    <span className="material-symbols-outlined text-[15px]">auto_awesome</span>
+                                    <span>Diagnóstico personalizado del ejercicio</span>
+                                  </div>
+                                  <p className="text-xs sm:text-sm text-on-surface leading-relaxed">
+                                    {aiSummary.executive_summary_es}
+                                  </p>
+                                  {aiSummary.strengths_es?.length > 0 && (
+                                    <div className="pt-2 border-t border-white/10">
+                                      <div className="text-[10px] uppercase tracking-wider font-extrabold text-emerald-300 mb-1.5">
+                                        Lo que hiciste bien
+                                      </div>
+                                      <ul className="space-y-1">
+                                        {aiSummary.strengths_es.map((str, idx) => (
+                                          <li key={idx} className="text-xs text-emerald-100/90 flex items-start gap-2">
+                                            <span className="text-emerald-300 font-bold">✓</span>
+                                            <span>{str}</span>
+                                          </li>
+                                        ))}
+                                      </ul>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* 3. GRAMMAR ERRORS & CORRECTIONS */}
+                              <div>
+                                <div className="text-[10px] tracking-[1.5px] uppercase text-secondary font-extrabold mb-2 flex items-center gap-1.5">
+                                  <span className="material-symbols-outlined text-[15px]">spellcheck</span>
+                                  <span>Errores gramaticales y cómo corregirlos</span>
+                                </div>
+                                {displayGrammarIssues.length > 0 ? (
+                                  <div className="space-y-2.5">
+                                    {displayGrammarIssues.map((issue, idx) => (
+                                      <div
+                                        key={idx}
+                                        className="rounded-2xl bg-surface-container-low border border-white/10 p-3.5 space-y-1.5"
+                                      >
+                                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                                          {issue.question_ref && (
+                                            <span className="px-2 py-0.5 rounded-md bg-primary-container/30 text-primary border border-primary/30 text-[10px] font-extrabold uppercase">
+                                              {issue.question_ref}
+                                            </span>
+                                          )}
+                                          {issue.incorrect && (
+                                            <span className="px-2.5 py-0.5 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-400/25 line-through">
+                                              {issue.incorrect}
+                                            </span>
+                                          )}
+                                          {issue.incorrect && issue.correct && (
+                                            <span className="text-outline font-bold">→</span>
+                                          )}
+                                          {issue.correct && (
+                                            <button
+                                              type="button"
+                                              onClick={() => speakText(issue.correct, `sum-gram-${idx}`)}
+                                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-400/30 font-semibold transition-colors"
+                                              title="Escuchar forma correcta"
+                                            >
+                                              <span>{issue.correct}</span>
+                                              <span className="material-symbols-outlined text-[14px]">volume_up</span>
+                                            </button>
+                                          )}
+                                        </div>
+                                        {issue.rule_es && (
+                                          <p className="text-[11px] text-secondary leading-relaxed">
+                                            {issue.rule_es}
+                                          </p>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <div className="rounded-2xl bg-emerald-500/10 border border-emerald-400/25 p-3.5 text-xs text-emerald-200 flex items-center gap-2">
+                                    <span className="material-symbols-outlined text-[18px]">verified</span>
+                                    <span>¡Excelente precisión gramatical! No se detectaron errores importantes en tus respuestas.</span>
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* 4. PRONUNCIATION FOCUS WITH AUDIO PLAYBACK */}
+                              <div>
+                                <div className="text-[10px] tracking-[1.5px] uppercase text-secondary font-extrabold mb-2 flex items-center gap-1.5">
+                                  <span className="material-symbols-outlined text-[15px]">hearing</span>
+                                  <span>Pronunciación a mejorar (toca cada palabra para escuchar)</span>
+                                </div>
+                                {displayPronFocus.length > 0 ? (
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                    {displayPronFocus.map((item, idx) => (
+                                      <div
+                                        key={idx}
+                                        className="rounded-2xl bg-surface-container-low border border-primary/25 p-3.5 flex flex-col gap-1.5"
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => speakText(item.word, `sum-pron-${idx}`)}
+                                          className="self-start inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary-container/30 hover:bg-primary-container/50 border border-primary/40 text-xs font-extrabold text-on-surface transition-colors"
+                                        >
+                                          <span className="material-symbols-outlined text-[15px] text-primary">volume_up</span>
+                                          <span>{item.word}</span>
+                                        </button>
+                                        {item.phonetic_tip_es && (
+                                          <p className="text-[11px] text-secondary leading-relaxed">
+                                            {item.phonetic_tip_es}
+                                          </p>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <div className="rounded-2xl bg-surface-container-low border border-white/10 p-3.5 text-xs text-secondary">
+                                    Tu pronunciación general fue clara. Sigue imitando la entonación británica escuchando cada pregunta modelo.
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* 5. VOCABULARY & EXPRESSIONS */}
+                              {(displayVocabUpgrades.length > 0 ||
+                                aggregatedVocabUsed.length > 0 ||
+                                aggregatedVocabMissed.length > 0) && (
+                                <div>
+                                  <div className="text-[10px] tracking-[1.5px] uppercase text-secondary font-extrabold mb-2 flex items-center gap-1.5">
+                                    <span className="material-symbols-outlined text-[15px]">menu_book</span>
+                                    <span>Vocabulario y expresiones para subir de nivel</span>
+                                  </div>
+                                  <div className="rounded-2xl bg-surface-container-low border border-white/10 p-4 space-y-3">
+                                    {(aggregatedVocabUsed.length > 0 || aggregatedVocabMissed.length > 0) && (
+                                      <div className="space-y-2 pb-2.5 border-b border-white/10">
+                                        {aggregatedVocabUsed.length > 0 && (
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <span className="text-[10px] uppercase tracking-wider font-bold text-emerald-300 mr-1">
+                                              Usaste bien:
+                                            </span>
+                                            {aggregatedVocabUsed.map((w, i) => (
+                                              <span
+                                                key={i}
+                                                className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-[11px] font-semibold text-emerald-200"
+                                              >
+                                                ✓ {w}
+                                              </span>
+                                            ))}
+                                          </div>
+                                        )}
+                                        {aggregatedVocabMissed.length > 0 && (
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <span className="text-[10px] uppercase tracking-wider font-bold text-amber-300 mr-1">
+                                              Faltó usar:
+                                            </span>
+                                            {aggregatedVocabMissed.map((w, i) => (
+                                              <button
+                                                key={i}
+                                                type="button"
+                                                onClick={() => speakText(w, `sum-vmiss-${i}`)}
+                                                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-[11px] font-semibold text-amber-200 transition-colors"
+                                              >
+                                                <span>{w}</span>
+                                                <span className="material-symbols-outlined text-[12px]">volume_up</span>
+                                              </button>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    )}
+
+                                    {displayVocabUpgrades.length > 0 && (
+                                      <div className="space-y-2.5">
+                                        {displayVocabUpgrades.map((v, idx) => (
+                                          <div
+                                            key={idx}
+                                            className="rounded-xl bg-surface-container-lowest/75 border border-white/10 p-3 space-y-1"
+                                          >
+                                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                                              {v.basic_or_missing && (
+                                                <span className="text-outline">{v.basic_or_missing}</span>
+                                              )}
+                                              {v.basic_or_missing && v.upgrade_en && (
+                                                <span className="text-outline font-bold">→</span>
+                                              )}
+                                              {v.upgrade_en && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => speakText(v.upgrade_en, `sum-vup-${idx}`)}
+                                                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-secondary-container/40 hover:bg-secondary-container/60 text-secondary border border-secondary/35 font-bold transition-colors"
+                                                >
+                                                  <span>{v.upgrade_en}</span>
+                                                  <span className="material-symbols-outlined text-[14px]">volume_up</span>
+                                                </button>
+                                              )}
+                                            </div>
+                                            {v.example_en && (
+                                              <div className="flex items-center gap-1.5 text-xs text-on-surface italic">
+                                                <span>&ldquo;{v.example_en}&rdquo;</span>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => speakText(v.example_en, `sum-vex-${idx}`)}
+                                                  className="text-primary hover:text-secondary transition-colors"
+                                                  title="Escuchar ejemplo"
+                                                >
+                                                  <span className="material-symbols-outlined text-[14px]">volume_up</span>
+                                                </button>
+                                              </div>
+                                            )}
+                                            {v.tip_es && (
+                                              <p className="text-[11px] text-secondary">{v.tip_es}</p>
+                                            )}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* 6. COHERENCE + ACTION PLAN */}
+                              {(displayCoherenceTips.length > 0 || displayActionPlan.length > 0) && (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                  {displayCoherenceTips.length > 0 && (
+                                    <div className="rounded-2xl bg-surface-container-low border border-white/10 p-4 space-y-2">
+                                      <div className="text-[10px] tracking-[1.5px] uppercase text-secondary font-extrabold flex items-center gap-1.5">
+                                        <span className="material-symbols-outlined text-[14px]">forum</span>
+                                        <span>Coherencia y estructura</span>
+                                      </div>
+                                      <ul className="space-y-1.5">
+                                        {displayCoherenceTips.map((tip, idx) => (
+                                          <li key={idx} className="text-xs text-on-surface-variant leading-relaxed flex items-start gap-2">
+                                            <span className="text-primary font-bold">•</span>
+                                            <span>{tip}</span>
+                                          </li>
+                                        ))}
+                                      </ul>
+                                    </div>
+                                  )}
+
+                                  {displayActionPlan.length > 0 && (
+                                    <div className="rounded-2xl bg-primary-container/15 border border-primary/30 p-4 space-y-2">
+                                      <div className="text-[10px] tracking-[1.5px] uppercase text-primary font-extrabold flex items-center gap-1.5">
+                                        <span className="material-symbols-outlined text-[14px]">checklist</span>
+                                        <span>Plan de mejora inmediato</span>
+                                      </div>
+                                      <ol className="space-y-2">
+                                        {displayActionPlan.map((step, idx) => (
+                                          <li key={idx} className="text-xs text-on-surface leading-relaxed flex items-start gap-2">
+                                            <span className="w-5 h-5 rounded-full bg-primary-container text-white text-[10px] font-extrabold flex items-center justify-center shrink-0 mt-0.5">
+                                              {idx + 1}
+                                            </span>
+                                            <span>{step}</span>
+                                          </li>
+                                        ))}
+                                      </ol>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Bottom Action Buttons */}
+                          <div className="flex gap-3 justify-center flex-wrap pt-2 border-t border-white/10">
+                            {evaluatedCount > 0 && firstUnansweredQIdx !== -1 && (
+                              <button
+                                type="button"
+                                onClick={() => goToQ(firstUnansweredQIdx)}
+                                className="px-5 py-2.5 rounded-xl text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 flex items-center gap-1.5 transition-all"
+                              >
+                                <span className="material-symbols-outlined text-[16px]">mic</span>
+                                <span>Completar Q{firstUnansweredQIdx + 1} pendiente</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={replayScenario}
@@ -2613,7 +3985,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                 <div className="flex items-center gap-2">
                   <span className="uppercase tracking-wider font-semibold">EnglishBloom EdTech Academy</span>
                   <span>•</span>
-                  <span>15 Speaking Scenarios Interactive Engine</span>
+                  <span>{selectedCourse?.nombre || "Interactive AI Speaking Engine"}</span>
                 </div>
                 <div>© 2025 EnglishBloom. Todos los derechos reservados.</div>
               </div>
@@ -2662,9 +4034,24 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                   <Link
                     to="/chat"
                     state={{
+                      courseId: selectedCourse?.id || null,
                       courseName: selectedCourse?.nombre,
+                      courseCategory: selectedCourse?.categoria || "",
+                      courseLevel: selectedCourse?.subcategoria || "",
+                      courseAudience: selectedCourse?.audience || "estudiantes",
                       courseInfo: selectedCourse?.descripcion,
-                      speakingActivities: selectedCourse?.speakingActivities || []
+                      courseFiles: (selectedCourse?.archivos || []).map((f) => f?.name || f?.nombre).filter(Boolean),
+                      speakingActivities: activeScenariosList,
+                      activeScenario: activeScenario
+                        ? {
+                            num: activeScenario.num,
+                            title: activeScenario.title,
+                            topics: activeScenario.topics || [],
+                            hint: activeQuestionObj?.hint || "",
+                            vocab: activeQuestionObj?.vocab || []
+                          }
+                        : null,
+                      activeQuestion: activeQuestionObj?.q || ""
                     }}
                     title="Abrir en pantalla completa"
                     className="w-8 h-8 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center transition-colors"

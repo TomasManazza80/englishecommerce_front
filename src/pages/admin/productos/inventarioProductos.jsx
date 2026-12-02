@@ -25,7 +25,8 @@ import {
   FiImage,
   FiChevronLeft,
   FiChevronRight,
-  FiBookOpen
+  FiBookOpen,
+  FiPrinter
 } from "react-icons/fi";
 import Swal from "sweetalert2";
 import ProductInfoModal from "../ProductInfoModal";
@@ -33,6 +34,10 @@ import PhotoshopColorPicker from "../../../components/admin/PhotoshopColorPicker
 import CategoryManager from "../../../components/admin/CategoryManager";
 import CoverImageCropModal from "../../../components/admin/CoverImageCropModal";
 import MisCursos from "../../MisCursos/MisCursos";
+import {
+  isPrintableMapFile,
+  supportsDirectPrintFormat
+} from "../../../utils/mapPrintPolicy";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -235,6 +240,15 @@ const detectFileMetadata = (fileName = "", mimeType = "") => {
       iconBg: "bg-[#F3F2EE] text-neutral-700 border border-[#ECECE6]"
     };
   }
+  if (["png", "jpg", "jpeg", "webp", "gif", "svg"].includes(ext) || String(mimeType).startsWith("image/")) {
+    return {
+      badge: "IMAGEN",
+      label: "Imagen",
+      fileType: mimeType || `image/${ext === "jpg" ? "jpeg" : ext || "png"}`,
+      colorClass: "bg-sky-50 text-sky-700 border-sky-200",
+      iconBg: "bg-sky-50 text-sky-700 border border-sky-200"
+    };
+  }
   return {
     badge: "PDF",
     label: "PDF",
@@ -400,7 +414,8 @@ const CourseInteractivePreviewModal = ({ isOpen, onClose, productData }) => {
         const fileName = file.name || file.nombre || `Material de Estudio ${idx + 1}`;
         const isVideo = file.fileType?.includes("video") || fileName.toLowerCase().endsWith(".mp4");
         const isAudio = file.fileType?.includes("audio") || fileName.toLowerCase().endsWith(".mp3");
-        const isWord = /\.(docx?|rtf)$/i.test(fileName) || String(file.fileType || "").includes("word") || file.badge === "WORD";
+        const isPrintableMap = isPrintableMapFile(file, productData);
+        const isWord = !isPrintableMap && (/\.(docx?|rtf)$/i.test(fileName) || String(file.fileType || "").includes("word") || file.badge === "WORD");
         const isPpt = /\.(pptx?)$/i.test(fileName) || String(file.fileType || "").includes("presentation") || file.badge === "PPT";
 
         list.push({
@@ -412,14 +427,16 @@ const CourseInteractivePreviewModal = ({ isOpen, onClose, productData }) => {
               ? "Práctica de Listening Nativo (Solo Web)"
               : isWord
                 ? "Documento Word Editable (Descargable)"
-                : isPpt
-                  ? "Presentación Interactiva (Solo Web)"
-                  : "Guía PDF Digital de Estudio (Solo Web)",
+                : isPrintableMap
+                  ? "Mapa Visual Imprimible (Sin Descarga)"
+                  : isPpt
+                    ? "Presentación Interactiva (Solo Web)"
+                    : "Guía PDF Digital de Estudio (Solo Web)",
           content: `Material oficial del curso '${productData?.nombre}'. Incluye vocabulario práctico, expresiones esenciales y ejercicios guiados.`,
           tags: [
-            isVideo ? "Video HD" : isAudio ? "Audio Listening" : isWord ? "Word Descargable" : isPpt ? "PowerPoint" : "Documento PDF",
+            isVideo ? "Video HD" : isAudio ? "Audio Listening" : isWord ? "Word Descargable" : isPrintableMap ? "Mapa Imprimible" : isPpt ? "PowerPoint" : "Documento PDF",
             "Material Oficial",
-            isWord ? "Descarga Permitida" : "Protegido Solo Web 🔒"
+            isWord ? "Descarga Permitida" : isPrintableMap ? "Solo Impresión (Sin Descarga)" : "Protegido Solo Web 🔒"
           ]
         });
       });
@@ -1093,7 +1110,7 @@ const FormularioEditarModal = ({
             });
           }
 
-          return {
+          const item = {
             name: file.name,
             nombre: file.name,
             url,
@@ -1101,6 +1118,11 @@ const FormularioEditarModal = ({
             badge: meta.badge,
             size: sizeMB,
             _pdfBase64: pdfBase64
+          };
+          const autoPrintableMap = isPrintableMapFile(item, editado);
+          return {
+            ...item,
+            ...(autoPrintableMap ? { allowPrint: true, esMapa: true } : {})
           };
         })
       );
@@ -1953,7 +1975,7 @@ const FormularioEditarModal = ({
                       ref={courseFilesInputRef}
                       type="file"
                       multiple
-                      accept=".ppt,.pptx,.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                      accept=".ppt,.pptx,.pdf,.doc,.docx,.png,.jpg,.jpeg,.webp,image/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation"
                       onChange={handleUploadCourseFiles}
                       className="hidden"
                     />
@@ -1965,10 +1987,12 @@ const FormularioEditarModal = ({
                       {(editado.archivosInfoproducto || []).map((fileItem, idx) => {
                         const fileName = fileItem.name || fileItem.nombre || `Archivo_${idx + 1}`;
                         const meta = detectFileMetadata(fileName, fileItem.fileType || fileItem.tipo);
+                        const canTogglePrint = supportsDirectPrintFormat(fileItem);
+                        const isMapPrintable = isPrintableMapFile(fileItem, editado);
                         return (
                           <div
                             key={idx}
-                            className="flex items-center justify-between gap-3 p-4 rounded-2xl border border-[#ECECE6] bg-[#FAF9F6] hover:bg-white transition-colors"
+                            className="flex items-center justify-between gap-3 p-4 rounded-2xl border border-[#ECECE6] bg-[#FAF9F6] hover:bg-white transition-colors flex-wrap"
                           >
                             <div className="flex items-center gap-3 min-w-0">
                               <div
@@ -1980,8 +2004,13 @@ const FormularioEditarModal = ({
                                 <div className="text-xs font-medium text-neutral-900 truncate" title={fileName}>
                                   {fileName}
                                 </div>
-                                <div className="flex items-center gap-2 text-xs text-neutral-500">
+                                <div className="flex items-center gap-2 text-xs text-neutral-500 flex-wrap">
                                   <span>{meta.label}</span>
+                                  {isMapPrintable && (
+                                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-xl border bg-sky-50 text-sky-700 border-sky-200">
+                                      Mapa Imprimible · Sin descarga
+                                    </span>
+                                  )}
                                   {fileItem.url && (
                                     <a
                                       href={fileItem.url}
@@ -1996,7 +2025,35 @@ const FormularioEditarModal = ({
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-2 shrink-0">
+                            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                              {canTogglePrint && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditado((prev) => ({
+                                      ...prev,
+                                      archivosInfoproducto: (prev.archivosInfoproducto || []).map((item, i) =>
+                                        i === idx
+                                          ? {
+                                              ...item,
+                                              allowPrint: !isMapPrintable,
+                                              esMapa: !isMapPrintable
+                                            }
+                                          : item
+                                      )
+                                    }))
+                                  }
+                                  className={`h-9 px-3 rounded-xl border text-xs font-medium transition-colors inline-flex items-center gap-1.5 ${
+                                    isMapPrintable
+                                      ? "bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100"
+                                      : "bg-white border-[#E2E2DC] text-neutral-600 hover:bg-[#F3F2EE]"
+                                  }`}
+                                  title="Permitir impresión directa sin descarga (Mapas / Grammar Maps)"
+                                >
+                                  <FiPrinter className="w-3.5 h-3.5" />
+                                  <span>{isMapPrintable ? "Imprimible" : "Permitir imprimir"}</span>
+                                </button>
+                              )}
                               {(fileItem.badge === "PDF" || meta.badge === "PDF") && (
                                 <button
                                   type="button"
