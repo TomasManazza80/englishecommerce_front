@@ -22,8 +22,10 @@ import {
   canDownloadFile,
   canPrintFile,
   getFilePermissions,
-  getFilePermissionBadgeMeta
+  getFilePermissionBadgeMeta,
+  stripAttachmentParams
 } from "../../utils/mapPrintPolicy";
+import ProtectedPdfViewer from "../../components/ProtectedPdfViewer";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -634,13 +636,19 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
           const res = await axios.get(`${API_URL}/products`);
           loadedCourses = res.data
             .filter((p) => p.esInfoproducto)
-            .map((p) => ({
-              ...p,
-              imagenes: p.imagenes
-                ? p.imagenes.map((img) => (typeof img === "string" ? { url: img } : img))
-                : [],
-              archivos: p.archivosInfoproducto || []
-            }));
+            .map((p) => {
+              let rawFiles = p.archivosInfoproducto;
+              if (typeof rawFiles === "string") {
+                try { rawFiles = JSON.parse(rawFiles); } catch { rawFiles = []; }
+              }
+              return {
+                ...p,
+                imagenes: p.imagenes
+                  ? p.imagenes.map((img) => (typeof img === "string" ? { url: img } : img))
+                  : [],
+                archivos: Array.isArray(rawFiles) ? rawFiles : []
+              };
+            });
           granted = true;
         } else {
           // 1. Consultar permiso otorgado por el Administrador
@@ -1292,39 +1300,52 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
     };
 
     try {
-      try {
-        const response = await fetch(file.url);
-        if (response.ok) {
-          const blob = await response.blob();
-          triggerBlobDownload(blob);
+      if (file.url.startsWith("data:") || file.url.startsWith("blob:")) {
+        const localRes = await fetch(file.url);
+        if (localRes.ok) {
+          triggerBlobDownload(await localRes.blob());
           return;
         }
-      } catch (_) {}
-
-      if (!file.url.startsWith("data:") && !file.url.startsWith("blob:")) {
-        try {
-          const proxyRes = await fetch(
-            `${API_URL}/api/auth/imagekit/print-proxy?url=${encodeURIComponent(file.url)}`,
-            {
-              headers: authCtx.token ? { Authorization: `Bearer ${authCtx.token}` } : {}
-            }
-          );
-          if (proxyRes.ok) {
-            const blob = await proxyRes.blob();
-            triggerBlobDownload(blob);
-            return;
-          }
-        } catch (_) {}
+        throw new Error("No se pudo preparar la descarga local.");
       }
 
-      const link = document.createElement("a");
-      link.href = file.url;
-      link.download = defaultName;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      const courseIdParam = selectedCourse?.id ? `&courseId=${encodeURIComponent(selectedCourse.id)}` : "";
+      const downloadRes = await fetch(
+        `${API_URL}/api/auth/imagekit/download?url=${encodeURIComponent(file.url)}${courseIdParam}`,
+        {
+          headers: authCtx.token ? { Authorization: `Bearer ${authCtx.token}` } : {}
+        }
+      );
+
+      if (downloadRes.status === 403) {
+        const body = await downloadRes.json().catch(() => ({}));
+        Swal.fire({
+          icon: "warning",
+          title: "Descarga bloqueada",
+          text: body.error || "El administrador deshabilitó la descarga para este archivo.",
+          background: "#18112b",
+          color: "#ffffff",
+          confirmButtonColor: "#7c3aed"
+        });
+        return;
+      }
+
+      if (!downloadRes.ok) {
+        throw new Error("No se pudo descargar el archivo desde el servidor.");
+      }
+
+      const blob = await downloadRes.blob();
+      triggerBlobDownload(blob);
+    } catch (err) {
+      console.error("Error descargando archivo:", err);
+      Swal.fire({
+        icon: "error",
+        title: "Error al descargar",
+        text: err?.message || "No se pudo completar la descarga. Intentá nuevamente.",
+        background: "#18112b",
+        color: "#ffffff",
+        confirmButtonColor: "#7c3aed"
+      });
     } finally {
       setDownloadingFileKey(null);
     }
@@ -1407,12 +1428,17 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
       } catch (_) {}
 
       if (!targetUrl.startsWith("data:") && !targetUrl.startsWith("blob:")) {
+        const courseIdParam = selectedCourse?.id ? `&courseId=${encodeURIComponent(selectedCourse.id)}` : "";
         const proxyRes = await fetch(
-          `${API_URL}/api/auth/imagekit/print-proxy?url=${encodeURIComponent(targetUrl)}`,
+          `${API_URL}/api/auth/imagekit/print-proxy?url=${encodeURIComponent(targetUrl)}${courseIdParam}&mode=print`,
           {
             headers: authCtx.token ? { Authorization: `Bearer ${authCtx.token}` } : {}
           }
         );
+        if (proxyRes.status === 403) {
+          const body = await proxyRes.json().catch(() => ({}));
+          throw new Error(body.error || "La impresión está deshabilitada para este archivo.");
+        }
         if (proxyRes.ok) {
           return {
             buffer: await proxyRes.arrayBuffer(),
@@ -2483,6 +2509,9 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                   controls
                                   controlsList={canDownloadVideo ? undefined : "nodownload noremoteplayback"}
                                   disablePictureInPicture
+                                  onContextMenu={(e) => {
+                                    if (!canDownloadVideo) e.preventDefault();
+                                  }}
                                   className={`w-full h-full object-contain ${viewerBlackout ? "opacity-0 pointer-events-none" : ""}`}
                                 />
                                 {renderViewerBlackoutOverlay()}
@@ -2552,7 +2581,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                     })()
                   ) : viewFormat === "embed" && selectedFile?.url ? (
                      (() => {
-                       const url = selectedFile.url;
+                       const url = stripAttachmentParams(selectedFile.url);
                        const nm = String(selectedFile.name || url).toLowerCase();
                        const ft = String(selectedFile.fileType || "").toLowerCase();
                        const { allowView: canView, allowDownload: canDownload, allowPrint: canPrint } = getFilePermissions(selectedFile, selectedCourse);
@@ -2565,9 +2594,11 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                        const currentFileKey = selectedFile.url || selectedFile.name || "map";
                        const isPrintingCurrent = printingFileKey === currentFileKey;
                        const isDownloadingCurrent = downloadingFileKey === currentFileKey;
-                       const pdfViewerSrc = url.includes("#")
-                         ? url
-                         : `${url}#toolbar=0&navpanes=0&scrollbar=1&view=FitH`;
+                       const courseIdParam = selectedCourse?.id ? `&courseId=${encodeURIComponent(selectedCourse.id)}` : "";
+                       const pdfProxySrc =
+                         !isData && !url.startsWith("blob:")
+                           ? `${API_URL}/api/auth/imagekit/print-proxy?url=${encodeURIComponent(url)}${courseIdParam}&mode=view`
+                           : url;
                        let content;
                        if (!canView) {
                          content = (
@@ -2576,9 +2607,37 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                              <span className="font-bold text-white">Visualización en web deshabilitada</span>
                              <span className="text-xs max-w-sm">
                                {canDownload || canPrint
-                                 ? "Podés usar los botones habilitados arriba para descargar o imprimir este material."
+                                 ? "Podés usar las opciones habilitadas por el administrador para este material."
                                  : "Este material no tiene permisos de visualización, descarga ni impresión."}
                              </span>
+                             <div className="flex items-center justify-center gap-3 flex-wrap mt-2">
+                               {canDownload && (
+                                 <button
+                                   type="button"
+                                   disabled={isDownloadingCurrent}
+                                   onClick={(e) => handleDownloadFile(e, selectedFile)}
+                                   className="px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-2 shadow-lg transition-all"
+                                 >
+                                   <span className={`material-symbols-outlined text-[16px] ${isDownloadingCurrent ? "animate-spin" : ""}`}>
+                                     {isDownloadingCurrent ? "progress_activity" : "download"}
+                                   </span>
+                                   <span>{isDownloadingCurrent ? "Descargando..." : "Descargar Archivo"}</span>
+                                 </button>
+                               )}
+                               {canPrint && (
+                                 <button
+                                   type="button"
+                                   disabled={Boolean(printingFileKey)}
+                                   onClick={(e) => handlePrintMapFile(e, selectedFile)}
+                                   className="px-5 py-2.5 rounded-full bg-primary-container hover:bg-primary disabled:opacity-60 text-white text-xs font-bold flex items-center gap-2 shadow-lg transition-all"
+                                 >
+                                   <span className={`material-symbols-outlined text-[16px] ${isPrintingCurrent ? "animate-spin" : ""}`}>
+                                     {isPrintingCurrent ? "progress_activity" : "print"}
+                                   </span>
+                                   <span>{isPrintingCurrent ? "Preparando..." : "Imprimir"}</span>
+                                 </button>
+                               )}
+                             </div>
                            </div>
                          );
                        } else if (isImg) {
@@ -2605,18 +2664,12 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                          );
                        } else if (isPdf) {
                          content = (
-                           <div className="relative w-full h-full rounded-2xl overflow-hidden border border-white/5 bg-white">
-                             <iframe
-                               src={pdfViewerSrc}
-                               className="w-full h-full border-0"
-                               title={selectedFile.name}
-                             />
-                             {/* Bloqueo de barra superior en caso de visor nativo */}
-                             <div
-                               onContextMenu={(e) => e.preventDefault()}
-                               className="absolute top-0 left-0 right-4 h-11 z-20 bg-transparent"
-                             />
-                           </div>
+                           <ProtectedPdfViewer
+                             src={pdfProxySrc}
+                             fallbackUrl={isData || url.startsWith("blob:") ? url : ""}
+                             title={selectedFile.name}
+                             authToken={authCtx.token}
+                           />
                          );
                        } else if (isOffice && !isLocalUrl && !isData) {
                          content = (
@@ -2625,38 +2678,24 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                src={`https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(url)}`}
                                className="w-full h-full border-0"
                                title={selectedFile.name}
-                               sandbox={
-                                 canDownload
-                                   ? "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
-                                   : "allow-scripts allow-same-origin allow-forms"
-                               }
+                               sandbox="allow-scripts allow-same-origin allow-forms"
                              />
-                             {/* Si descarga está deshabilitada, bloqueamos el menú contextual/botón de descarga inferior derecho del visor de Office */}
+                             {/* Bloqueamos el menú contextual/botón de descarga inferior derecho del visor de Office para evitar descargas desde el iframe */}
                              {!canDownload && (
                                <>
                                  <div
                                    onContextMenu={(e) => e.preventDefault()}
                                    title="Descarga deshabilitada — Solo visualización en web"
-                                   className="absolute bottom-0 right-0 w-28 h-8 z-20 bg-[#262626] flex items-center justify-center text-[10px] text-white/70 font-semibold select-none cursor-not-allowed"
+                                   className="absolute bottom-0 right-0 w-40 h-10 z-20 bg-[#262626] flex items-center justify-center text-[10px] text-white/70 font-semibold select-none cursor-not-allowed"
                                  >
                                    🔒 Solo web
                                  </div>
                                  <div
                                    onContextMenu={(e) => e.preventDefault()}
-                                   className="absolute bottom-0 left-0 w-12 h-8 z-20 bg-[#262626] cursor-default"
+                                   className="absolute bottom-0 left-0 w-16 h-10 z-20 bg-[#262626] cursor-default"
                                  />
                                </>
                              )}
-                           </div>
-                         );
-                       } else if (!isOffice && !isData) {
-                         content = (
-                           <div className="relative w-full h-full rounded-2xl overflow-hidden border border-white/5 bg-white">
-                             <iframe
-                               src={url}
-                               className="w-full h-full border-0"
-                               title={selectedFile.name}
-                             />
                            </div>
                          );
                        } else {
@@ -2665,8 +2704,8 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                              <span className="material-symbols-outlined text-[40px] text-primary">description</span>
                              <span>
                                {isOffice
-                                 ? "El documento está listo para visualización en la plataforma."
-                                 : "Este archivo no se puede previsualizar aquí."}
+                                 ? "La vista previa en línea requiere que el archivo esté alojado en un servidor público."
+                                 : "Este formato no tiene vista previa directa en web."}
                              </span>
                              {canDownload && (
                                <button

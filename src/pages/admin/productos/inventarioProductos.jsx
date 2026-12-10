@@ -42,6 +42,7 @@ import MisCursos from "../../MisCursos/MisCursos";
 import {
   getFilePermissions,
   getFilePermissionBadgeMeta,
+  getSafeWebPreviewUrl,
   withDefaultFilePermissions,
   buildUpdatedFilePermissions,
   summarizeCourseFilePermissions
@@ -2006,6 +2007,7 @@ const FormularioEditarModal = ({
                         const fileName = fileItem.name || fileItem.nombre || `Archivo_${idx + 1}`;
                         const meta = detectFileMetadata(fileName, fileItem.fileType || fileItem.tipo);
                         const permBadge = getFilePermissionBadgeMeta(fileItem, editado);
+                        const safePreviewUrl = getSafeWebPreviewUrl(fileItem, API_URL);
                         return (
                           <div
                             key={idx}
@@ -2029,14 +2031,14 @@ const FormularioEditarModal = ({
                                     >
                                       {permBadge.label}
                                     </span>
-                                    {fileItem.url && (
+                                    {safePreviewUrl && (
                                       <a
-                                        href={fileItem.url}
+                                        href={safePreviewUrl}
                                         target="_blank"
                                         rel="noreferrer"
                                         className="text-neutral-900 font-medium hover:underline"
                                       >
-                                        Abrir ↗
+                                        Ver en web ↗
                                       </a>
                                     )}
                                   </div>
@@ -3524,6 +3526,7 @@ const InventarioProductos = () => {
                         const fileName = archivo.name || archivo.nombre || `Archivo_${fileIdx + 1}`;
                         const meta = detectFileMetadata(fileName, archivo.fileType || archivo.tipo);
                         const permBadge = getFilePermissionBadgeMeta(archivo, producto);
+                        const safePreviewUrl = getSafeWebPreviewUrl(archivo, API_URL);
                         return (
                           <div
                             key={`${producto.id}-file-${fileIdx}`}
@@ -3550,14 +3553,14 @@ const InventarioProductos = () => {
                                       {archivo.size}
                                     </span>
                                   )}
-                                  {archivo.url && (
+                                  {safePreviewUrl && (
                                     <a
-                                      href={archivo.url}
+                                      href={safePreviewUrl}
                                       target="_blank"
                                       rel="noreferrer"
                                       className="text-[10px] font-medium text-neutral-700 hover:underline"
                                     >
-                                      Abrir ↗
+                                      Ver en web ↗
                                     </a>
                                   )}
                                 </div>

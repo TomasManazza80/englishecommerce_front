@@ -12,13 +12,29 @@ export const normalizeMatchText = (value = "") =>
     .replace(/[_\-./]+/g, " ")
     .trim();
 
+export const stripAttachmentParams = (rawUrl = "") => {
+  const str = String(rawUrl || "").trim();
+  if (!str || str.startsWith("data:") || str.startsWith("blob:")) return str;
+  try {
+    const parsed = new URL(str);
+    parsed.searchParams.delete("ik-attachment");
+    parsed.searchParams.delete("download");
+    parsed.searchParams.delete("dl");
+    return parsed.toString();
+  } catch {
+    return str;
+  }
+};
+
 export const isWordDocument = (file) => {
   if (!file) return false;
-  const nm = String(file.name || file.nombre || file.url || "").toLowerCase();
+  const nm = String(file.name || file.nombre || "").toLowerCase();
+  const url = String(file.url || "").toLowerCase();
   const ft = String(file.fileType || file.tipo || "").toLowerCase();
   const badge = String(file.badge || "").toLowerCase();
   return (
-    /\.(docx?|rtf)(\?|$|#)/.test(nm) ||
+    /\.(docx?|docm|rtf|odt)(\?|$|#)/.test(nm) ||
+    /\.(docx?|docm|rtf|odt)(\?|$|#)/.test(url) ||
     ft.includes("word") ||
     ft.includes("msword") ||
     ft.includes("officedocument.wordprocessingml") ||
@@ -73,19 +89,52 @@ export const isMediaDocument = (file) => {
 
 export const isOfficeDocument = (file) => {
   if (!file) return false;
-  const nm = String(file.name || file.nombre || file.url || "").toLowerCase();
+  const nm = String(file.name || file.nombre || "").toLowerCase();
+  const url = String(file.url || "").toLowerCase();
   const ft = String(file.fileType || file.tipo || "").toLowerCase();
   const badge = String(file.badge || "").toLowerCase();
+  const officeExtRegex = /\.(pptx?|ppsx?|pptm|potx?|docx?|docm|xlsx?|xlsm|rtf|odp|odt|ods)(\?|$|#)/;
   return (
-    /\.(pptx?|docx?|xlsx?|rtf)(\?|$|#)/.test(nm) ||
+    officeExtRegex.test(nm) ||
+    officeExtRegex.test(url) ||
     ft.includes("presentation") ||
     ft.includes("powerpoint") ||
     ft.includes("word") ||
     ft.includes("msword") ||
     ft.includes("excel") ||
     ft.includes("spreadsheet") ||
-    ["ppt", "pptx", "powerpoint", "word", "excel"].includes(badge)
+    ft.includes("opendocument") ||
+    ["ppt", "pptx", "ppsx", "powerpoint", "word", "excel"].includes(badge)
   );
+};
+
+export const getSafeWebPreviewUrl = (file, apiUrl = "") => {
+  if (!file?.url) return null;
+  const cleanUrl = stripAttachmentParams(file.url);
+  if (!cleanUrl || cleanUrl.startsWith("data:")) return null;
+
+  const isLocalUrl = /^(https?:\/\/)?(localhost|127\.0\.0\.1|192\.168\.|10\.)/i.test(cleanUrl);
+
+  if (isOfficeDocument(file)) {
+    if (isLocalUrl || cleanUrl.startsWith("blob:")) return null;
+    return `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(cleanUrl)}`;
+  }
+
+  if (isPdfDocument(file)) {
+    if (cleanUrl.startsWith("blob:")) return cleanUrl;
+    const base = apiUrl
+      ? `${String(apiUrl).replace(/\/$/, "")}/api/auth/imagekit/print-proxy?url=${encodeURIComponent(cleanUrl)}`
+      : cleanUrl;
+    return base.includes("#")
+      ? base
+      : `${base}#toolbar=0&navpanes=0&scrollbar=1&view=FitH`;
+  }
+
+  if (isImageDocument(file) || isMediaDocument(file)) {
+    return cleanUrl;
+  }
+
+  return null;
 };
 
 export const isMapCourse = (course) => {

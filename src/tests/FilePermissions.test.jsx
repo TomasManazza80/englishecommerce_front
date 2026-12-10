@@ -9,7 +9,9 @@ import {
   getFilePermissions,
   buildUpdatedFilePermissions,
   withDefaultFilePermissions,
-  summarizeCourseFilePermissions
+  summarizeCourseFilePermissions,
+  isOfficeDocument,
+  getSafeWebPreviewUrl
 } from "../utils/mapPrintPolicy";
 
 vi.mock("axios", () => ({
@@ -237,5 +239,39 @@ describe("MisCursos individual file permission enforcement", () => {
 
     fireEvent.click(screen.getByText("solo-ver.pdf"));
     expect(screen.getByText(/Solo Lectura - Protección Anti-Descarga/i)).toBeInTheDocument();
+  });
+
+  it("never renders a raw download-triggering iframe for PowerPoint or unknown binary files", () => {
+    const pptCustomName = {
+      name: "Clase 1 Presentación",
+      url: "https://ik.imagekit.io/tdgfhnzop/products/materials/clase1.pptx?ik-attachment=true",
+      allowView: true,
+      allowDownload: false,
+      allowPrint: false
+    };
+    expect(isOfficeDocument(pptCustomName)).toBe(true);
+    expect(getSafeWebPreviewUrl(pptCustomName, "http://localhost:3003")).toBe(
+      "https://view.officeapps.live.com/op/embed.aspx?src=https%3A%2F%2Fik.imagekit.io%2Ftdgfhnzop%2Fproducts%2Fmaterials%2Fclase1.pptx"
+    );
+
+    const zipFile = {
+      name: "recursos.zip",
+      fileType: "application/zip",
+      url: "https://ik.imagekit.io/tdgfhnzop/products/materials/recursos.zip",
+      allowView: true,
+      allowDownload: false,
+      allowPrint: false
+    };
+    expect(getSafeWebPreviewUrl(zipFile, "http://localhost:3003")).toBeNull();
+
+    renderPreview([pptCustomName, zipFile]);
+
+    const pptIframe = screen.getByTitle("Clase 1 Presentación");
+    expect(pptIframe.getAttribute("src")).toContain("https://view.officeapps.live.com/op/embed.aspx?src=");
+    expect(pptIframe.getAttribute("sandbox")).not.toContain("allow-downloads");
+
+    fireEvent.click(screen.getByText("recursos.zip"));
+    expect(screen.queryByTitle("recursos.zip")).not.toBeInTheDocument();
+    expect(screen.getByText(/Este formato no tiene vista previa directa en web/i)).toBeInTheDocument();
   });
 });

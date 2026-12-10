@@ -6,7 +6,7 @@ import {
   FiChevronLeft, FiChevronRight, FiClock, FiTag, FiTruck, FiBox,
   FiCheckCircle, FiFileText, FiVideo, FiMic
 } from 'react-icons/fi';
-import { getFilePermissionBadgeMeta } from '../../utils/mapPrintPolicy';
+import { getFilePermissionBadgeMeta, getSafeWebPreviewUrl } from '../../utils/mapPrintPolicy';
 
 const API_BASE = import.meta.env.VITE_API_URL;
 
@@ -313,6 +313,7 @@ const ProductInfoModal = ({ productData, onClose }) => {
                         <div className="space-y-2 max-h-[140px] overflow-y-auto no-scrollbar">
                           {product.archivosInfoproducto.map((arch, idx) => {
                             const permBadge = getFilePermissionBadgeMeta(arch, product);
+                            const safePreviewUrl = getSafeWebPreviewUrl(arch, API_BASE);
                             return (
                               <div key={idx} className="flex items-center gap-2 bg-white p-2.5 rounded-xl border border-purple-100">
                                 {arch.tipo === 'video' ? <FiVideo className="text-purple-600 shrink-0" size={16} /> : <FiFileText className="text-purple-600 shrink-0" size={16} />}
@@ -320,7 +321,9 @@ const ProductInfoModal = ({ productData, onClose }) => {
                                 <span className={`text-[10px] font-medium px-2 py-0.5 rounded-md border shrink-0 ${permBadge.badgeClass}`}>
                                   {permBadge.shortLabel}
                                 </span>
-                                <a href={arch.url} target="_blank" rel="noreferrer" className="text-[10px] font-bold text-purple-600 hover:underline shrink-0">Ver</a>
+                                {safePreviewUrl && (
+                                  <a href={safePreviewUrl} target="_blank" rel="noreferrer" className="text-[10px] font-bold text-purple-600 hover:underline shrink-0">Ver</a>
+                                )}
                               </div>
                             );
                           })}
