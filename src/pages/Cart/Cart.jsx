@@ -775,7 +775,11 @@ function Cart() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => navigate("/signup?redirect=/cart", { state: { from: "/cart" } })}
+                        onClick={() => {
+                          localStorage.removeItem("token");
+                          authCtx?.setToken?.(null);
+                          navigate("/signup?redirect=/cart", { state: { from: "/cart" } });
+                        }}
                         className="w-full py-3.5 rounded-full font-bold text-sm tracking-wide text-white bg-gradient-to-r from-bloom-600 via-purple-600 to-bloom-700 hover:from-bloom-500 hover:to-purple-500 shadow-[0_0_25px_rgba(155,89,182,0.45)] transition-all flex items-center justify-center gap-2"
                       >
                         <FontAwesomeIcon icon={faUserPlus} className="text-xs" />
@@ -783,7 +787,11 @@ function Cart() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => navigate("/login?redirect=/cart", { state: { from: "/cart" } })}
+                        onClick={() => {
+                          localStorage.removeItem("token");
+                          authCtx?.setToken?.(null);
+                          navigate("/login?redirect=/cart", { state: { from: "/cart" } });
+                        }}
                         className="w-full py-3 rounded-full font-semibold text-xs tracking-wide text-white bg-white/5 hover:bg-white/10 border border-white/15 transition-all flex items-center justify-center gap-2"
                       >
                         <FontAwesomeIcon icon={faSignInAlt} className="text-xs" />

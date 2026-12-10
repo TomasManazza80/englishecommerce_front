@@ -2151,7 +2151,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
           >
             {/* Top Fixed Header Bar */}
             <header className="sticky top-0 left-0 right-0 z-50 bg-surface-container-lowest/90 backdrop-blur-xl shadow-md border-b border-white/5">
-              <div className="h-16 max-w-7xl mx-auto px-6 lg:px-12 flex items-center justify-between gap-4">
+              <div className="h-16 w-full px-4 sm:px-6 flex items-center justify-between gap-4">
                 {/* Left: Back button & Breadcrumbs */}
                 <div className="flex items-center gap-4 min-w-0">
                   <button
@@ -2212,8 +2212,8 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
             </header>
 
             {/* Sub-Header / Tool Bar Strip */}
-            <div className="w-full bg-surface-container-lowest/80 backdrop-blur-md px-6 lg:px-12 py-2 border-b border-white/5 shadow-sm">
-              <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+            <div className="w-full bg-surface-container-lowest/80 backdrop-blur-md px-4 sm:px-6 py-2 border-b border-white/5 shadow-sm">
+              <div className="w-full flex flex-wrap items-center justify-between gap-3">
                 {/* Left: File metadata & course/scenario indicator */}
                 <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-wrap">
                   <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-secondary-container text-on-secondary-container text-xs font-semibold">
@@ -2277,68 +2277,13 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
               </div>
             </div>
 
-            {/* Main Content Layout Grid (4 cols Sidebar / 8 cols Scenarios Content) */}
-            <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-12 py-8 flex-1">
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+            {/* Main Content Layout Grid (Left Sidebar / Centered Material Content) */}
+            <div className="w-full px-4 sm:px-6 py-8 flex-1">
+              <div className="grid grid-cols-1 lg:grid-cols-[290px_minmax(0,1fr)] xl:grid-cols-[290px_minmax(0,1fr)_180px] 2xl:grid-cols-[300px_minmax(0,1fr)_300px] gap-6 items-start">
                 {/* ======================================================== */}
-                {/* LEFT SIDEBAR: Course Info & Resources (4 cols)           */}
+                {/* LEFT SIDEBAR: Course Resources & Tutor IA                */}
                 {/* ======================================================== */}
-                <aside className="lg:col-span-4 flex flex-col gap-6 order-2 lg:order-1">
-                  {/* Course Meta Card */}
-                  <div className="bg-surface-container rounded-3xl p-6 shadow-xl border border-white/5 flex flex-col gap-5">
-                    <div
-                      className="relative w-full h-44 rounded-2xl bg-cover bg-center overflow-hidden shadow-inner border border-white/5"
-                      style={{
-                        backgroundImage: `url(${
-                          selectedCourse.imagenes?.[0]?.url ||
-                          selectedCourse.imagenes?.[0] ||
-                          "https://images.unsplash.com/photo-1488646953014-85cb44e25828?w=800"
-                        })`
-                      }}
-                    >
-                      <div className="absolute inset-0 bg-gradient-to-t from-surface-container via-surface-container/40 to-transparent"></div>
-                      {(selectedCourse.categoria || selectedCourse.subcategoria) && (
-                        <div className="absolute top-3 left-3">
-                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-container-lowest/80 backdrop-blur-md text-secondary text-[10px] font-bold tracking-wider uppercase border border-white/10">
-                            {selectedCourse.categoria || selectedCourse.subcategoria}
-                          </span>
-                        </div>
-                      )}
-                      <div className="absolute bottom-3 left-3 right-3">
-                        <span className="text-lg font-extrabold text-on-surface tracking-tight leading-snug drop-shadow-md block">
-                          {selectedCourse.nombre}
-                        </span>
-                        {selectedCourse.subcategoria && selectedCourse.subcategoria !== selectedCourse.categoria && (
-                          <span className="text-[11px] font-semibold text-secondary/90 drop-shadow-sm block mt-0.5">
-                            {selectedCourse.subcategoria}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Learning Objectives */}
-                    {parseDescriptionList(selectedCourse.descripcion).length > 0 && (
-                      <div className="flex flex-col gap-2">
-                        <span className="text-[11px] uppercase tracking-wider text-outline font-bold">
-                          Objetivos del Curso
-                        </span>
-                        <ul className="flex flex-col gap-2.5">
-                          {parseDescriptionList(selectedCourse.descripcion).map((obj, oIdx) => (
-                            <li key={oIdx} className="flex items-start gap-2 text-xs text-on-surface-variant">
-                              <span
-                                className="material-symbols-outlined text-primary text-[18px] shrink-0 mt-0.5"
-                                style={{ fontVariationSettings: "'FILL' 1" }}
-                              >
-                                check_circle
-                              </span>
-                              <span className="leading-relaxed">{obj}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
-
+                <aside className="flex flex-col gap-6 order-2 lg:order-1 lg:col-start-1">
                   {/* Archivos y Recursos del Curso */}
                   <div className="bg-surface-container rounded-3xl p-6 shadow-xl border border-white/5 flex flex-col gap-4">
                     <div className="flex items-center justify-between border-b border-white/5 pb-3">
@@ -2511,7 +2456,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                 {/* RIGHT PANEL: 15 SPEAKING SCENARIOS INTERACTIVE FORMAT    */}
                 {/* (Exact structure of the HTML with the site's dark theme) */}
                 {/* ======================================================== */}
-                <section className="lg:col-span-8 flex flex-col gap-4 order-1 lg:order-2">
+                <section className="w-full max-w-6xl mx-auto flex flex-col gap-4 order-1 lg:order-2 lg:col-start-2">
                   {selectedFile?.fileType?.includes("video") ? (
                     (() => {
                       const canViewVideo = canViewFile(selectedFile);
@@ -2828,7 +2773,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                        );
                      })()
                     ) : !hasScenarios || !activeScenario || !activeQuestionObj ? (
-                      <div className="w-full max-w-[680px] mx-auto flex flex-col gap-4 pb-8">
+                      <div className="w-full flex flex-col gap-4 pb-8">
                         <div className="relative bg-surface-container rounded-3xl px-6 py-8 text-center overflow-hidden border border-white/10 shadow-xl">
                           {(selectedCourse?.categoria || selectedCourse?.subcategoria) && (
                             <p className="text-[11px] tracking-[2.5px] uppercase text-secondary font-bold mb-1.5">
@@ -2841,7 +2786,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                             </span>
                           </h1>
                           {parseDescriptionList(selectedCourse?.descripcion).length > 0 && (
-                            <ul className="text-left max-w-lg mx-auto flex flex-col gap-2 mt-4 mb-6">
+                            <ul className="text-left max-w-2xl mx-auto flex flex-col gap-2 mt-4 mb-6">
                               {parseDescriptionList(selectedCourse?.descripcion).map((obj, idx) => (
                                 <li key={idx} className="flex items-start gap-2 text-xs text-on-surface-variant">
                                   <span className="material-symbols-outlined text-primary text-[16px] shrink-0 mt-0.5">
@@ -2876,7 +2821,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                         </div>
                       </div>
                     ) : (
-                    <div className="w-full max-w-[680px] mx-auto flex flex-col gap-3 pb-8">
+                    <div className="w-full flex flex-col gap-4 pb-8">
                       {/* ── 1. HERO ── */}
                       <div className="relative bg-surface-container rounded-3xl px-6 py-7 text-center overflow-hidden border border-white/10 shadow-xl">
                         <div className="
@@ -2937,7 +2882,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                         </div>
 
                         {pickerOpen && (
-                          <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 p-4">
+                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5 p-4">
                             {activeScenariosList.map((s, i) => {
                               const isActive = i === currentSc;
                               const isScCompleted =
@@ -2948,7 +2893,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                   key={s.num}
                                   type="button"
                                   onClick={() => selectScenario(i)}
-                                  className={`py-2.5 px-1.5 rounded-2xl border text-center transition-all flex flex-col items-center justify-center gap-0.5 ${
+                                  className={`py-3 px-2.5 rounded-2xl border text-center transition-all flex flex-col items-center justify-center gap-1 ${
                                     isActive
                                       ? "bg-primary-container border-primary text-white shadow-[0_0_16px_rgba(124,58,237,0.45)] scale-[1.02]"
                                       : isScCompleted
@@ -2956,14 +2901,14 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                       : "bg-surface-container-low border-white/5 text-on-surface hover:border-primary/40 hover:bg-surface-container-high"
                                   }`}
                                 >
-                                  <span className="text-lg leading-none">{s.emoji}</span>
+                                  <span className="text-xl leading-none">{s.emoji}</span>
                                   <span className="text-xs font-extrabold leading-tight mt-0.5">{s.num}</span>
                                   <span
-                                    className={`text-[10px] leading-tight line-clamp-1 ${
+                                    className={`text-[11px] leading-snug line-clamp-2 ${
                                       isActive ? "text-primary-fixed" : "text-on-surface-variant"
                                     }`}
                                   >
-                                    {s.title.split(" ").slice(0, 2).join(" ")}
+                                    {s.title}
                                   </span>
                                 </button>
                               );
@@ -3158,7 +3103,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                               </button>
 
                               {spokenTranscript && (
-                                <p className="text-xs text-on-surface-variant italic max-w-md">
+                                <p className="text-xs text-on-surface-variant italic max-w-2xl">
                                   &ldquo;{spokenTranscript}&rdquo;
                                 </p>
                               )}
@@ -3167,7 +3112,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                                 <audio
                                   src={audioUrl}
                                   controls
-                                  className="w-full max-w-md h-9 mt-1 rounded-lg"
+                                  className="w-full max-w-xl h-9 mt-1 rounded-lg"
                                 />
                               )}
                             </div>

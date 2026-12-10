@@ -3,10 +3,12 @@ import { Formik, Form, Field, ErrorMessage } from "formik";
 import { NavLink, useNavigate, useLocation } from "react-router-dom";
 import axios from "axios";
 import * as Yup from "yup";
+import { jwtDecode } from "jwt-decode";
 import authContext from "../../store/store";
 import { FiMail, FiLock, FiArrowRight, FiActivity } from "react-icons/fi";
 import { motion } from "framer-motion";
 import logo from "../../images/logoingles.png";
+import GoogleAuthButton from "../../components/GoogleAuthButton";
 
 const API_URL = import.meta.env.VITE_API_URL;
 
@@ -51,9 +53,22 @@ function Login() {
 
   useEffect(() => {
     const token = localStorage.getItem("token");
-    authCtx.setToken(token);
-    if (token) {
+    if (!token) {
+      authCtx.setToken(null);
+      return;
+    }
+    try {
+      const decoded = jwtDecode(token);
+      if ((decoded?.exp && decoded.exp * 1000 <= Date.now()) || !decoded?.email) {
+        localStorage.removeItem("token");
+        authCtx.setToken(null);
+        return;
+      }
+      authCtx.setToken(token);
       navigate(safeRedirect || "/");
+    } catch {
+      localStorage.removeItem("token");
+      authCtx.setToken(null);
     }
   }, [authCtx, navigate, safeRedirect]);
 
@@ -190,7 +205,7 @@ function Login() {
             )}
           </Formik>
 
-
+          <GoogleAuthButton mode="signin" redirectTo={safeRedirect || "/"} />
 
           {/* Registro */}
           <div className="mt-8 text-center bg-[#f8f3f6] p-4 rounded-2xl border border-[#f0dff3]">
