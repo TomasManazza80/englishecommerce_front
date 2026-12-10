@@ -1,12 +1,18 @@
 import React, { useState, useEffect, useRef, useMemo, useContext } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import Footer from "../../components/Footer/Footer.jsx";
+<<<<<<< HEAD
+import Hero from "../../components/Hero/Hero.jsx";
+import ProductsHome from "../Products/productsHome.jsx";
+import CombosHome from "../../components/CombosHome/CombosHome.jsx";
+=======
 import { motion, AnimatePresence } from "framer-motion";
 import heroVideo from "../../images/fondo.mp4";
 import { useTypewriter } from "../../hooks/useTypewriter.js";
 import CmsContext, { buildStableImageKey, parseImageConfig } from "../../store/CmsContext.jsx";
 import { jsPDF } from "jspdf";
 import Swal from "sweetalert2";
+>>>>>>> 82fb47b (modification in course 1slklñ111)
 
 const HERO_IMG_ALT = "Estudiante practicando inglés conversacional con tablet";
 const HERO_LEGACY_KEY_SEED =
@@ -25,6 +31,8 @@ const HERO_TYPEWRITER_CONFIG = {
   pauseTime: 1500,
 };
 
+<<<<<<< HEAD
+=======
 // Componente aislado para que el efecto máquina de escribir no re-renderice toda la página Home en cada letra
 const HeroTypewriterText = React.memo(({ phrases }) => {
   const typedHeroText = useTypewriter(phrases, HERO_TYPEWRITER_CONFIG);
@@ -401,6 +409,7 @@ const CATEGORY_PILLS = [
   { key: "reading", label: "Reading for Pleasure & Historias", targetId: "reading-for-pleasure" },
   { key: "examenes", label: "Preparación Exámenes", targetId: "para-estudiantes" }
 ];
+>>>>>>> 82fb47b (modification in course 1slklñ111)
 
 const HOME = () => {
   const [courses, setCourses] = useState([]);
@@ -948,6 +957,52 @@ const HOME = () => {
       </AnimatePresence>
       <main className="w-full bg-[#0c061a]">
 
+<<<<<<< HEAD
+      {/* 2. CONCEPT: INITIAL LOAD ANIMATION */}
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: 1 }}
+        className="relative w-full"
+      >
+        <Hero />
+        <BuySteps />
+      </motion.div>
+
+
+      {/* 3. CONCEPT: VIEWPORT DETECTION (Aparece al hacer scroll) */}
+      {/* <motion.div
+        variants={fadeUpVariant}
+        initial="hidden"
+        whileInView="visible"
+        viewport={{ once: true, margin: "-100px" }}
+      >
+        <ProductsHome />
+      </motion.div> */}
+
+      {/* BOTÓN "VER TODOS" - ESTILOS FEDECELL APLICADOS */}
+      <motion.div
+        className="w-full flex justify-center py-24 bg-[#ffffff]"
+        variants={fadeUpVariant}
+        initial="hidden"
+        whileInView="visible"
+        viewport={{ once: true }}
+      >
+        <motion.button
+          onClick={() => window.location.href = '/products'}
+          whileHover={{ scale: 1.02, boxShadow: "0px 15px 35px rgba(203, 163, 148, 0.15)" }}
+          whileTap={{ scale: 0.98 }}
+          className="group relative overflow-hidden bg-[#ffffff] border border-[#cba394]/30 px-12 py-5 transition-all duration-500"
+        >
+          {/* Tipografía Montserrat light y tracking amplio según el branding LuPetruccelli */}
+          <span className="relative z-10 text-[#333333] font-['Montserrat'] font-light text-[11px] tracking-[0.2em] uppercase flex items-center gap-4 transition-colors duration-500 group-hover:text-[#333333]">
+            Ver todos los productos
+
+            <motion.span
+              animate={{ x: [0, 5, 0] }}
+              transition={{ repeat: Infinity, duration: 1.5, ease: "easeInOut" }}
+              className="text-[#cba394] font-light text-lg leading-none"
+=======
         {/* BEGIN: HeroSection with Background Video and Rich Gradient */}
         <section className="relative z-10 w-full overflow-hidden isolate bg-[#0c061a] rounded-b-3xl sm:rounded-b-[2.5rem] pt-28 pb-16 sm:pt-32 sm:pb-20 lg:pt-36 lg:pb-24" data-purpose="hero-section">
           {/* Background Video with Gradient Overlay Filters */}
@@ -961,6 +1016,7 @@ const HOME = () => {
               preload="auto"
               src={heroVideo || "/fondo.mp4"}
               className="w-full h-full object-cover object-center scale-105"
+>>>>>>> 82fb47b (modification in course 1slklñ111)
             >
               <source src="/fondo.mp4" type="video/mp4" />
               <source src={heroVideo} type="video/mp4" />
@@ -1096,6 +1152,8 @@ const HOME = () => {
         </section>
         {/* END: HeroSection */}
 
+<<<<<<< HEAD
+=======
         {/* BEGIN: NUESTRAS CATEGORÍAS (Modulo Categorizado por Tipo de Usuario) */}
         <div className="w-full bg-[#0c061a] text-white -mt-6 sm:-mt-8 pt-16 sm:pt-20 pb-24 relative z-0 overflow-hidden" id="categorias">
           {/* Destello de luz emergiendo detrás del Hero */}
@@ -1107,6 +1165,7 @@ const HOME = () => {
             <div className="absolute top-[1150px] -left-24 w-[560px] h-[560px] bg-bloom-700/35 rounded-full blur-[130px] blob-wander-c"></div>
             <div className="absolute top-[280px] left-16 w-[420px] h-[360px] bg-bloom-900/60 rounded-full blur-[100px] blob-wander-d"></div>
           </div>
+>>>>>>> 82fb47b (modification in course 1slklñ111)
 
           {/* Section Header Block */}
           <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-12 pt-6 sm:pt-8 pb-8 sm:pb-10 text-center relative z-10">

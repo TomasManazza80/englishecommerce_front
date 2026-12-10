@@ -8,7 +8,69 @@ import { useLenis } from "lenis/react";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
+<<<<<<< HEAD
+const API_URL = import.meta.env.VITE_API_URL;
+
+// =================================================================
+// ESTILOS LU: MINIMALIST LUXURY
+// =================================================================
+const LuStyles = `
+@import url('https://fonts.googleapis.com/css2?family=Great+Vibes&family=Lato:wght@300;400&family=Montserrat:wght@300;400;500&display=swap');
+
+.lu-title { font-family: 'Montserrat', sans-serif; text-transform: uppercase; letter-spacing: 0.15em; }
+.lu-body { font-family: 'Lato', sans-serif; font-weight: 300; }
+.lu-script { font-family: 'Inter', sans-serif; font-size: 2.5rem; color: #cba394; }
+
+.lu-card {
+    background-color: #f9f3f2;
+    transition: all 0.5s cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+.lu-gradient-btn {
+    background: linear-gradient(135deg, #cba394 0%, #b07d6b 100%);
+    transition: opacity 0.3s ease;
+}
+
+.lu-gradient-btn:hover {
+    opacity: 0.9;
+}
+
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+/* Enhancements for mobile fixed action bar */
+.safe-area-pb {
+    padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+}
+
+/* ZOOM OUT -67% CONFIGURATION (Mantenido para la estructura visual del proyecto) */
+.module-zoom {
+    zoom: 67%;
+}
+
+@-moz-document url-prefix() {
+    .module-zoom {
+        transform: scale(0.67);
+        transform-origin: top center;
+        width: 149.25%;
+    }
+}
+`;
+
+// Mapa de colores para renderizar los círculos
+const COLOR_MAP = {
+  "rojo": "#A50011",
+  "blanco": "#F5F5F7",
+  "negro": "#1C1C1E",
+  "azul": "#273746",
+  "gris": "#8E8E93",
+  "oro": "#F9E5C9"
+};
+
+function ProductDetails() {
+=======
 export default function ProductDetails() {
+>>>>>>> 82fb47b (modification in course 1slklñ111)
   const { id } = useParams();
   const dispatch = useDispatch();
   const navigate = useNavigate();
