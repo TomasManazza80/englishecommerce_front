@@ -5,19 +5,8 @@ import { FaWhatsapp } from "react-icons/fa";
 import { motion } from "framer-motion";
 import EditableText from "../../components/EditableText/EditableText.jsx";
 
-<<<<<<< HEAD
-// =================================================================
-// CONFIGURACIÓN ESTILOS LUPETRUCCELLI
-// =================================================================
-const STYLES = {
-  title: "font-['Montserrat'] font-light uppercase tracking-widest text-[#333333]",
-  accent: "font-['Inter'] text-[#cba394] text-xl md:text-2xl",
-  body: "font-sans font-light text-[13px] md:text-[14px] text-[#333333]",
-};
-=======
 const ContactUs = () => {
   const containerRef = useRef(null);
->>>>>>> 82fb47b (modification in course 1slklñ111)
 
   const contacts = [
     {

@@ -237,11 +237,6 @@ const normalizeText = (str) =>
     .toLowerCase()
     .trim();
 
-<<<<<<< HEAD
-.lu-title { font-family: 'Montserrat', sans-serif; text-transform: uppercase; letter-spacing: 0.15em; }
-.lu-body { font-family: 'Lato', sans-serif; font-weight: 300; }
-.lu-script { font-family: 'Inter', sans-serif; font-size: 2.5rem; color: #cba394; }
-=======
 const decodeHtmlText = (html) => {
   if (!html || typeof html !== "string") return "";
   return html
@@ -255,7 +250,6 @@ const decodeHtmlText = (html) => {
     .replace(/\s+/g, " ")
     .trim();
 };
->>>>>>> 82fb47b (modification in course 1slklñ111)
 
 const STOPWORDS = new Set([
   "de", "del", "para", "por", "y", "e", "o", "en", "con", "el", "la", "los", "las", "un", "una", "a",
@@ -623,159 +617,6 @@ export default function Products() {
       window.speechSynthesis.speak(utterance);
     }
 
-<<<<<<< HEAD
-                        {/* MARCAS / LÍNEAS */}
-                        <div>
-                            <h2 className="lu-title text-[10px] text-[#999999] mb-4 md:mb-6">LÍNEA DE PRODUCTO</h2>
-                            <div className="flex flex-nowrap md:flex-wrap gap-4 md:gap-6 overflow-x-auto pb-4 md:pb-0 no-scrollbar">
-                                {availableBrands.length > 0 ? availableBrands.map((b) => (
-                                    <button
-                                        key={b}
-                                        onClick={() => setBrand(brand === b ? "" : b)}
-                                        className={`lu-category pb-1 lu-title text-[9px] md:text-[11px] tracking-wider whitespace-nowrap ${brand === b ? 'active' : ''}`}
-                                    >
-                                        {b}
-                                    </button>
-                                )) : <p className="text-[#999999] text-[11px] lu-body">No hay líneas detectadas</p>}
-                            </div>
-                        </div>
-                    </div>
-
-                    {/* GRID DE PRODUCTOS (3 COLUMNAS EN MÓVIL) */}
-                    {isLoading ? (
-                        <div className="grid grid-cols-3 md:grid-cols-3 lg:grid-cols-4 gap-2 sm:gap-6 lg:gap-8 gap-y-6 sm:gap-y-12 lg:gap-y-16">
-                            {[...Array(12)].map((_, i) => (
-                                <div key={i} className="h-[150px] sm:h-[400px] lg:h-[450px] bg-[#f9f3f2] rounded-xl sm:rounded-[2rem] animate-pulse" />
-                            ))}
-                        </div>
-                    ) : (
-                        <div className="flex flex-col gap-10 md:gap-20">
-                            <div className="grid grid-cols-3 md:grid-cols-3 lg:grid-cols-4 gap-2 sm:gap-6 lg:gap-8 gap-y-6 sm:gap-y-12 lg:gap-y-16">
-                                <AnimatePresence>
-                                    {filteredProducts.length === 0 ? (
-                                        <div className="col-span-full py-20 md:py-32 text-center">
-                                            <p className="lu-body text-[#999999] text-sm md:text-lg">No se encontraron productos en esta selección.</p>
-                                        </div>
-                                    ) : (
-                                        filteredProducts.map((product) => {
-                                            const stockVariant = product.variantes?.find(v => Number(v.stock) > 0) || (product.variantes?.length > 0 ? product.variantes[0] : null);
-                                            const price = stockVariant?.precioAlPublico || product.precioVenta || 0;
-                                            const totalStock = product.variantes?.reduce((acc, curr) => acc + (Number(curr.stock) || 0), 0) || 0;
-                                            const isAvailable = totalStock > 0;
-
-                                            return (
-                                                <Link to={`/product/${product.id}`} key={product.id} className="block group h-full">
-                                                    <motion.div
-                                                        layout
-                                                        initial={{ opacity: 0, y: 20 }}
-                                                        animate={{ opacity: 1, y: 0 }}
-                                                        exit={{ opacity: 0, y: 20 }}
-                                                        className="lu-card h-full flex flex-col relative overflow-hidden rounded-xl sm:rounded-[2rem] shadow-sm hover:shadow-md transition-shadow"
-                                                    >
-                                                        {/* ÁREA SUPERIOR: IMAGEN FULL COVER */}
-                                                        <div className="relative w-full aspect-square bg-[#ffffff] overflow-hidden">
-                                                            <img
-                                                                src={optimizeImage(product.imagenes?.[0] || product.image)}
-                                                                alt={product.nombre}
-                                                                loading="lazy"
-                                                                className="absolute inset-0 h-full w-full object-cover transition-transform duration-700 group-hover:scale-105"
-                                                            />
-
-                                                            <div className="absolute top-2 sm:top-4 left-2 sm:left-4 right-2 sm:right-4 flex justify-between items-start z-10">
-                                                                <div className="flex items-center flex-wrap gap-1 sm:gap-2">
-                                                                    {!isAvailable ? (
-                                                                        <span className="bg-[#f9f3f2] text-[#b07d6b] text-[6px] sm:text-[10px] md:text-xs font-semibold px-1 sm:px-3 py-0.5 sm:py-1 rounded-full shadow-sm">Agotado</span>
-                                                                    ) : (
-                                                                        <>
-                                                                            {Number(product.descuento) > 0 && (
-                                                                                <span className="bg-white/90 backdrop-blur-sm text-[#333333] text-[6px] sm:text-[10px] md:text-xs font-semibold px-1 sm:px-3 py-0.5 sm:py-1 rounded-full shadow-sm">-{product.descuento}%</span>
-                                                                            )}
-                                                                            {Number(product.tendenciaStars) > 0 && (
-                                                                                <span className="bg-white/90 backdrop-blur-sm text-[#b07d6b] text-[6px] sm:text-[10px] md:text-xs font-semibold px-1 sm:px-3 py-0.5 sm:py-1 rounded-full shadow-sm hidden xs:block">
-                                                                                    Bestseller {product.tendenciaStars > 3 ? "🔥" : ""}
-                                                                                </span>
-                                                                            )}
-                                                                        </>
-                                                                    )}
-                                                                </div>
-                                                                {(() => {
-                                                                    const isLiked = likedProducts.includes(product.id);
-                                                                    return (
-                                                                        <button
-                                                                            onClick={(e) => handleToggleLike(e, product.id)}
-                                                                            className={`bg-white/70 backdrop-blur-sm p-1 sm:p-2 rounded-full transition-colors shadow-sm ${isLiked ? 'text-red-500' : 'text-gray-400 hover:text-red-400'}`}
-                                                                        >
-                                                                            <svg className="w-3 h-3 sm:w-5 sm:h-5" fill={isLiked ? "currentColor" : "none"} stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z"></path></svg>
-                                                                        </button>
-                                                                    );
-                                                                })()}
-                                                            </div>
-
-                                                            <div className="hidden md:flex absolute bottom-4 sm:bottom-5 left-4 sm:left-5 items-center z-10 transition-opacity duration-300 group-hover:opacity-0">
-                                                                <div className="flex items-center bg-white/70 backdrop-blur-md p-1 sm:p-1.5 rounded-full shadow-sm">
-                                                                    <div className="w-3 h-3 sm:w-4 sm:h-4 rounded-full bg-[#fcd34d] border-2 border-white z-30"></div>
-                                                                    <div className="w-3 h-3 sm:w-4 sm:h-4 rounded-full bg-[#333333] border-2 border-white -ml-1 sm:-ml-1.5 z-20"></div>
-                                                                    <div className="w-3 h-3 sm:w-4 sm:h-4 rounded-full bg-[#93c5fd] border-2 border-white -ml-1 sm:-ml-1.5 z-10"></div>
-                                                                    <span className="text-[8px] sm:text-[10px] text-[#333333] font-medium ml-1 sm:ml-1.5 px-1">+5</span>
-                                                                </div>
-                                                            </div>
-                                                        </div>
-
-                                                        <div className="flex flex-col px-2 sm:px-5 md:px-6 pt-2 sm:pt-6 pb-3 sm:pb-8 bg-[#f9f3f2] flex-1 justify-between">
-                                                            <div>
-                                                                <span className="lu-title text-[6px] sm:text-[9px] text-[#999999] mb-0.5 block">{product.categoria || 'Colección'}</span>
-                                                                <h3 className="lu-title text-[8px] sm:text-[12px] md:text-[13px] text-[#333333] font-bold tracking-tight leading-tight truncate mt-0.5">{product.nombre}</h3>
-                                                                <p className="lu-body text-[7px] sm:text-[11px] text-[#999999] mt-0.5 truncate w-full">{product.marca || 'LuPetruccelli'}</p>
-                                                            </div>
-
-                                                            <div className="flex items-baseline gap-1 sm:gap-2 mt-2 sm:mt-4 pr-6 sm:pr-12">
-                                                                <span className="lu-title text-[10px] sm:text-lg md:text-xl font-bold text-[#333333]">{formatPrice(price)}</span>
-                                                                <span className="text-[7px] sm:text-xs text-[#999999] line-through font-medium">{formatPrice(price * 1.5)}</span>
-                                                            </div>
-                                                        </div>
-
-                                                        {isAvailable ? (
-                                                            <div
-                                                                className="absolute bottom-2 right-2 sm:bottom-6 sm:right-6 w-6 h-6 sm:w-11 sm:h-11 bg-[#333333] text-white rounded-full flex justify-center items-center shadow-lg hover:bg-black transition-all z-30 sm:hover:scale-110"
-                                                                aria-label="Agregar al carrito"
-                                                            >
-                                                                <FontAwesomeIcon icon={faCartPlus} className="text-[8px] sm:text-sm" />
-                                                            </div>
-                                                        ) : (
-                                                            <div className="absolute bottom-2 right-2 sm:bottom-6 sm:right-6 w-6 h-6 sm:w-11 sm:h-11 bg-gray-100 text-gray-400 rounded-full flex justify-center items-center disabled z-30 opacity-60">
-                                                                <FontAwesomeIcon icon={faCartPlus} className="text-[8px] sm:text-sm" />
-                                                            </div>
-                                                        )}
-                                                    </motion.div>
-                                                </Link>
-                                            );
-                                        })
-                                    )}
-                                </AnimatePresence>
-                            </div>
-
-                            {/* BOTON CARGAR MAS */}
-                            {hasMore && (
-                                <div className="flex justify-center pt-8 md:pt-12">
-                                    <button
-                                        onClick={() => setPage(p => p + 1)}
-                                        disabled={isLoadingMore}
-                                        className="lu-gradient-btn text-white px-6 py-3 md:px-10 md:py-4 lu-title text-[9px] md:text-[11px] shadow-md hover:shadow-lg disabled:opacity-50 flex items-center gap-3 md:gap-4 rounded-sm w-full sm:w-auto justify-center"
-                                    >
-                                        {isLoadingMore ? "CARGANDO..." : (
-                                            <>
-                                                <FiPlusCircle className="text-base md:text-lg font-light" />
-                                                DESCUBRIR MÁS PRODUCTOS
-                                            </>
-                                        )}
-                                    </button>
-                                </div>
-                            )}
-                        </div>
-                    )}
-                </div>
-            </div>
-=======
     Swal.fire({
       title: "Audio Demo Activado",
       html: `
@@ -785,7 +626,6 @@ export default function Products() {
           <div class="p-3 rounded-xl bg-[#221d2f] border border-white/10 text-xs font-mono text-[#7bd0ff]">
             "Welcome to ${course.nombre}. Practice your spoken English with instant acoustic feedback."
           </div>
->>>>>>> 82fb47b (modification in course 1slklñ111)
         </div>
       `,
       icon: "info",
