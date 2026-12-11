@@ -230,15 +230,19 @@ describe("MisCursos individual file permission enforcement", () => {
     ]);
 
     expect(screen.getByText(/Descarga Habilitada - Impresión Protegida/i)).toBeInTheDocument();
+    expect(screen.getByLabelText("solo-descarga.pdf")).toHaveAttribute("data-allow-download", "true");
 
     fireEvent.click(screen.getByText("solo-impresion.pdf"));
     expect(screen.getByText(/Impresión Habilitada - Protección Anti-Descarga/i)).toBeInTheDocument();
+    expect(screen.getByLabelText("solo-impresion.pdf")).toHaveAttribute("data-allow-download", "false");
 
     fireEvent.click(screen.getByText("todos.pdf"));
     expect(screen.getByText(/Descarga e Impresión Habilitadas/i)).toBeInTheDocument();
+    expect(screen.getByLabelText("todos.pdf")).toHaveAttribute("data-allow-download", "true");
 
     fireEvent.click(screen.getByText("solo-ver.pdf"));
     expect(screen.getByText(/Solo Lectura - Protección Anti-Descarga/i)).toBeInTheDocument();
+    expect(screen.getByLabelText("solo-ver.pdf")).toHaveAttribute("data-allow-download", "false");
   });
 
   it("never renders a raw download-triggering iframe for PowerPoint or unknown binary files", () => {

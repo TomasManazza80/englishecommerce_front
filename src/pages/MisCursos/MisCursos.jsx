@@ -1417,16 +1417,6 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
     };
 
     const fetchMaterialBuffer = async (targetUrl) => {
-      try {
-        const directRes = await fetch(targetUrl);
-        if (directRes.ok) {
-          return {
-            buffer: await directRes.arrayBuffer(),
-            contentType: directRes.headers.get("content-type") || ""
-          };
-        }
-      } catch (_) {}
-
       if (!targetUrl.startsWith("data:") && !targetUrl.startsWith("blob:")) {
         const courseIdParam = selectedCourse?.id ? `&courseId=${encodeURIComponent(selectedCourse.id)}` : "";
         const proxyRes = await fetch(
@@ -1443,6 +1433,16 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
           return {
             buffer: await proxyRes.arrayBuffer(),
             contentType: proxyRes.headers.get("content-type") || ""
+          };
+        }
+      }
+
+      if (targetUrl.startsWith("data:") || targetUrl.startsWith("blob:")) {
+        const directRes = await fetch(targetUrl);
+        if (directRes.ok) {
+          return {
+            buffer: await directRes.arrayBuffer(),
+            contentType: directRes.headers.get("content-type") || ""
           };
         }
       }
@@ -2324,7 +2324,11 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
 
                     <div className="flex flex-col gap-2.5">
                       {(selectedCourse.archivos || []).map((archivo, aIdx) => {
-                        const isCurrent = selectedFile?.name === archivo.name;
+                        const isCurrent =
+                          Boolean(selectedFile) &&
+                          (selectedFile?.url && archivo?.url
+                            ? selectedFile.url === archivo.url
+                            : selectedFile?.name === archivo.name);
                         const isVideo = archivo.fileType?.includes("video") || archivo.name?.toLowerCase().endsWith(".mp4");
                         const isAudio = archivo.fileType?.includes("audio") || archivo.name?.toLowerCase().endsWith(".mp3");
                         const { allowView: canView, allowDownload: canDownload, allowPrint: canPrint } = getFilePermissions(archivo, selectedCourse);
@@ -2665,10 +2669,13 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                        } else if (isPdf) {
                          content = (
                            <ProtectedPdfViewer
+                             key={currentFileKey}
                              src={pdfProxySrc}
                              fallbackUrl={isData || url.startsWith("blob:") ? url : ""}
                              title={selectedFile.name}
                              authToken={authCtx.token}
+                             allowDownload={canDownload}
+                             allowPrint={canPrint}
                            />
                          );
                        } else if (isOffice && !isLocalUrl && !isData) {
@@ -2729,7 +2736,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                            className={
                              isViewerExpanded
                                ? "fixed inset-0 z-[5000] bg-surface-container-lowest p-4 sm:p-6 flex flex-col gap-3 select-none print:hidden"
-                               : "relative bg-surface-container-lowest rounded-3xl p-6 shadow-2xl border border-white/5 h-[750px] flex flex-col gap-3 select-none print:hidden"
+                               : "relative bg-surface-container-lowest rounded-3xl p-4 sm:p-6 shadow-2xl border border-white/5 h-[78vh] min-h-[640px] flex flex-col gap-3 select-none print:hidden"
                            }
                          >
                            <div className="flex items-center justify-between gap-3 text-xs border-b border-white/5 pb-2.5 flex-wrap">
