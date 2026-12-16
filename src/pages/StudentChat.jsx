@@ -3,6 +3,14 @@ import { useLocation, useNavigate } from "react-router-dom";
 import axios from "axios";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faArrowLeft, faPaperPlane, faRobot, faUser, faGraduationCap, faCheckCircle, faTimesCircle, faMicrophone, faVolumeUp, faVolumeMute, faHeadphones } from "@fortawesome/free-solid-svg-icons";
+import {
+    TUTOR_VOICES,
+    TUTOR_VOICE_STORAGE_KEY,
+    getSavedTutorVoice,
+    cleanTextForTts,
+    fetchNeuralTtsUrl,
+    cancelPendingTts
+} from "../utils/neuralTts";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -84,6 +92,7 @@ const StudentChat = () => {
     const [isTyping, setIsTyping] = useState(false);
     const [isRecording, setIsRecording] = useState(false);
     const [isVoiceEnabled, setIsVoiceEnabled] = useState(true);
+    const [tutorVoice, setTutorVoice] = useState(getSavedTutorVoice);
     const [isAutoMode, setIsAutoMode] = useState(false);
     const messagesEndRef = useRef(null);
     const recognitionRef = useRef(null);
@@ -113,10 +122,15 @@ const StudentChat = () => {
     const audioContextRef = useRef(null);
     const activeAudioSourceRef = useRef(null);
     const isVoiceEnabledRef = useRef(isVoiceEnabled);
+    const tutorVoiceRef = useRef(tutorVoice);
 
     useEffect(() => {
         isVoiceEnabledRef.current = isVoiceEnabled;
     }, [isVoiceEnabled]);
+
+    useEffect(() => {
+        tutorVoiceRef.current = tutorVoice;
+    }, [tutorVoice]);
 
     const silenceTimerRef = useRef(null);
     const accumulatedTranscriptRef = useRef("");
@@ -209,52 +223,75 @@ const StudentChat = () => {
         }
         try {
             if (activeAudioSourceRef.current) {
-                try { activeAudioSourceRef.current.stop(); } catch (e) {}
+                try {
+                    if (typeof activeAudioSourceRef.current.pause === "function") {
+                        activeAudioSourceRef.current.pause();
+                        activeAudioSourceRef.current.currentTime = 0;
+                    } else if (typeof activeAudioSourceRef.current.stop === "function") {
+                        activeAudioSourceRef.current.stop();
+                    }
+                } catch (e) {}
+                activeAudioSourceRef.current = null;
             }
-            const response = await axios.post(`${API_URL}/api/tts`, {
-                text: text
-            }, {
-                responseType: 'arraybuffer'
+            const cleanedText = cleanTextForTts(text);
+            if (!cleanedText) {
+                if (onEndedCallback) onEndedCallback();
+                return;
+            }
+            const audioUrl = await fetchNeuralTtsUrl({
+                apiUrl: API_URL,
+                text: cleanedText,
+                voice: tutorVoiceRef.current,
+                rate: 0.98
             });
-
-            if (!audioContextRef.current) {
-                audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)();
-            }
-            if (audioContextRef.current.state === 'suspended') {
-                await audioContextRef.current.resume();
+            if (!audioUrl) {
+                if (onEndedCallback) onEndedCallback();
+                return;
             }
 
-            const audioData = await audioContextRef.current.decodeAudioData(response.data);
-            const source = audioContextRef.current.createBufferSource();
-            activeAudioSourceRef.current = source;
-            source.buffer = audioData;
-            source.connect(audioContextRef.current.destination);
-            source.onended = () => {
-                if (activeAudioSourceRef.current === source) {
+            const audio = new Audio(audioUrl);
+            audio.preload = "auto";
+            audio.volume = 0.92;
+            activeAudioSourceRef.current = audio;
+            audio.onended = () => {
+                if (activeAudioSourceRef.current === audio) {
                     activeAudioSourceRef.current = null;
                 }
                 if (onEndedCallback) onEndedCallback();
             };
-            source.start(0);
+            audio.onerror = () => {
+                if (activeAudioSourceRef.current === audio) {
+                    activeAudioSourceRef.current = null;
+                }
+                if (onEndedCallback) onEndedCallback();
+            };
+            await audio.play();
         } catch (e) {
-            console.error("Error playing natural voice:", e);
+            if (e?.name !== "AbortError") {
+                console.error("Error playing natural voice:", e);
+            }
             if (onEndedCallback) onEndedCallback();
         }
     };
 
     useEffect(() => {
         const targetCourse = courseName || "English Speaking Practice";
+        let cancelled = false;
+        let greetingTimer = null;
 
         const fetchHistory = async () => {
             try {
                 const res = await axios.get(`${API_URL}/api/pronunciation/chat-history/${encodeURIComponent(targetCourse)}`, {
                     headers: token ? { Authorization: `Bearer ${token}` } : {}
                 });
+                if (cancelled) return;
                 
                 if (res.data && res.data.history && res.data.history.length > 0) {
                     setMessages(res.data.history);
                 } else {
-                    const initialGreeting = `Hi there! We are going to practice conversational English for "${targetCourse}". I will help you with vocabulary, grammar, and pronunciation. Are you ready?`;
+                    const initialGreeting = activeQuestionRef.current
+                        ? `Hi there! Let's practice "${targetCourse}":\n\n"${activeQuestionRef.current}"`
+                        : `Hi there! We are going to practice conversational English for "${targetCourse}". I will help you with vocabulary, grammar, and pronunciation. Are you ready?`;
                     setMessages([
                         {
                             role: "ai",
@@ -262,18 +299,36 @@ const StudentChat = () => {
                         }
                     ]);
                     
-                    setTimeout(() => {
-                        playNaturalVoice(initialGreeting);
+                    greetingTimer = setTimeout(() => {
+                        if (!cancelled) playNaturalVoice(initialGreeting);
                     }, 500);
                 }
             } catch (err) {
+                if (cancelled) return;
                 console.warn("Notice: Starting new conversation", err.message);
-                const initialGreeting = `Hi there! We are going to practice conversational English for "${targetCourse}". I will help you with vocabulary, grammar, and pronunciation. Are you ready?`;
+                const initialGreeting = activeQuestionRef.current
+                    ? `Hi there! Let's practice "${targetCourse}":\n\n"${activeQuestionRef.current}"`
+                    : `Hi there! We are going to practice conversational English for "${targetCourse}". I will help you with vocabulary, grammar, and pronunciation. Are you ready?`;
                 setMessages([{ role: "ai", content: initialGreeting }]);
             }
         };
 
         fetchHistory();
+
+        return () => {
+            cancelled = true;
+            if (greetingTimer) clearTimeout(greetingTimer);
+            cancelPendingTts();
+            if (activeAudioSourceRef.current) {
+                try {
+                    if (typeof activeAudioSourceRef.current.pause === "function") {
+                        activeAudioSourceRef.current.pause();
+                        activeAudioSourceRef.current.currentTime = 0;
+                    }
+                } catch {}
+                activeAudioSourceRef.current = null;
+            }
+        };
     }, [courseName, token]);
 
     useEffect(() => {
@@ -362,6 +417,25 @@ const StudentChat = () => {
                     </div>
                 </div>
                 <div className="flex items-center gap-2">
+                    <select
+                        value={tutorVoice}
+                        onChange={(e) => {
+                            const nextVoice = e.target.value;
+                            setTutorVoice(nextVoice);
+                            try {
+                                localStorage.setItem(TUTOR_VOICE_STORAGE_KEY, nextVoice);
+                            } catch {}
+                        }}
+                        aria-label="Seleccionar voz del Tutor IA"
+                        title="Elegir voz humana del Tutor IA"
+                        className="hidden sm:block h-10 px-3 rounded-full bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 outline-none focus:border-[#b273c2] cursor-pointer"
+                    >
+                        {TUTOR_VOICES.map((v) => (
+                            <option key={v.id} value={v.id}>
+                                {v.label}
+                            </option>
+                        ))}
+                    </select>
                     <button 
                         onClick={() => {
                             const newMode = !isAutoMode;
@@ -384,8 +458,16 @@ const StudentChat = () => {
                             const newMode = !isVoiceEnabled;
                             setIsVoiceEnabled(newMode);
                             if (!newMode) {
+                                cancelPendingTts();
                                 if (activeAudioSourceRef.current) {
-                                    try { activeAudioSourceRef.current.stop(); } catch (e) {}
+                                    try {
+                                        if (typeof activeAudioSourceRef.current.pause === "function") {
+                                            activeAudioSourceRef.current.pause();
+                                            activeAudioSourceRef.current.currentTime = 0;
+                                        } else if (typeof activeAudioSourceRef.current.stop === "function") {
+                                            activeAudioSourceRef.current.stop();
+                                        }
+                                    } catch (e) {}
                                     activeAudioSourceRef.current = null;
                                 }
                                 if ('speechSynthesis' in window) window.speechSynthesis.cancel();

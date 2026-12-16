@@ -12,7 +12,9 @@ import {
   FiCheck,
   FiRefreshCw,
   FiExternalLink,
-  FiClock
+  FiClock,
+  FiSearch,
+  FiX
 } from "react-icons/fi";
 import CoursePdfViewer from "../../components/CoursePdfViewer";
 import {
@@ -30,6 +32,15 @@ import {
   canPrintFile,
   getSafeWebPreviewUrl
 } from "../../utils/mapPrintPolicy";
+import {
+  TUTOR_VOICES,
+  TUTOR_VOICE_STORAGE_KEY,
+  getSavedTutorVoice,
+  fetchNeuralTtsUrl,
+  cancelPendingTts,
+  playBrowserFallbackSpeech
+} from "../../utils/neuralTts";
+import { resolveCourseScenarios } from "../../utils/courseQuestions";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -492,11 +503,16 @@ const sampleCourses = [
   }
 ];
 
-export default function MisCursos({ previewCourse = null, onClosePreview = null } = {}) {
+export default function MisCursos({
+  previewCourse = null,
+  onClosePreview = null,
+  onEditQuestions = null
+} = {}) {
   const authCtx = useContext(authContext);
   const navigate = useNavigate();
 
   const [infoproductos, setInfoproductos] = useState([]);
+  const [courseSearch, setCourseSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [selectedCourse, setSelectedCourse] = useState(null);
   const [selectedFile, setSelectedFile] = useState(null);
@@ -551,8 +567,19 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
   const [chatInput, setChatInput] = useState("");
   const [isAiResponding, setIsAiResponding] = useState(false);
   const [isAiListening, setIsAiListening] = useState(false);
+  const [tutorVoice, setTutorVoice] = useState(getSavedTutorVoice);
+  const [loadingAudioIdx, setLoadingAudioIdx] = useState(null);
+  const [loadingAudioStatus, setLoadingAudioStatus] = useState("Cargando voz...");
+  const [isAutoSpeakEnabled, setIsAutoSpeakEnabled] = useState(true);
+  const [isQuestionEditorOpen, setIsQuestionEditorOpen] = useState(false);
+  const [editingScenarios, setEditingScenarios] = useState([]);
+  const [editorScenarioIdx, setEditorScenarioIdx] = useState(0);
+  const [editorQuestionIdx, setEditorQuestionIdx] = useState(0);
+  const [savingQuestions, setSavingQuestions] = useState(false);
   const chatMessagesEndRef = useRef(null);
   const recognitionRef = useRef(null);
+  const ttsAudioRef = useRef(null);
+  const ttsRequestSeqRef = useRef(0);
 
   const fetchInfoproducts = async () => {
     setLoading(true);
@@ -972,14 +999,11 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
     }
   };
 
-  // Resolve scenarios dynamically: use course's AI-generated scenarios if available, otherwise default 15 SCENARIOS
-  const activeScenariosList =
-    Array.isArray(selectedCourse?.speakingActivities) &&
-    selectedCourse.speakingActivities.length > 0 &&
-    typeof selectedCourse.speakingActivities[0] === "object" &&
-    Array.isArray(selectedCourse.speakingActivities[0]?.questions)
-      ? selectedCourse.speakingActivities
-      : SCENARIOS;
+  // Resolve scenarios dynamically: use course's admin-edited/AI scenarios if available, otherwise generate material-relevant starter scenarios
+  const { scenarios: activeScenariosList, hasCustomQuestions } = React.useMemo(
+    () => resolveCourseScenarios(selectedCourse),
+    [selectedCourse]
+  );
 
   const getAIFeedback = async () => {
     if (!audioB64) {
@@ -1199,16 +1223,40 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
     setZoomLevel(100);
     setCurrentSc(0);
     setCurrentQ(0);
+    setChatMessages([]);
     setShowScSummary(false);
     resetQuestionMedia();
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const handleCloseCourse = () => {
-    stopScenarioRecording();
-    if ("speechSynthesis" in window) {
+  const stopSpeaking = () => {
+    ttsRequestSeqRef.current += 1;
+    cancelPendingTts();
+    if (ttsAudioRef.current) {
+      try {
+        ttsAudioRef.current.pause();
+        ttsAudioRef.current.currentTime = 0;
+      } catch {
+        // Ignore audio reset errors
+      }
+      ttsAudioRef.current = null;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
+    setLoadingAudioIdx(null);
+    setPlayingDialogueIdx(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
+
+  const handleCloseCourse = () => {
+    stopScenarioRecording();
+    stopSpeaking();
     if (onClosePreview) {
       onClosePreview();
       return;
@@ -1217,30 +1265,247 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
     setSelectedFile(null);
   };
 
-  const speakText = (text, idx = null) => {
-    if ("speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-      if (idx !== null && playingDialogueIdx === idx) {
+  const speakText = async (text, idx = null, voiceOverride = tutorVoice) => {
+    if (idx !== null && (playingDialogueIdx === idx || loadingAudioIdx === idx)) {
+      stopSpeaking();
+      return;
+    }
+
+    stopSpeaking();
+    const requestId = ttsRequestSeqRef.current;
+
+    if (!String(text || "").trim()) return;
+
+    setLoadingAudioIdx(idx);
+    setLoadingAudioStatus("Cargando voz...");
+
+    try {
+      const audioUrl = await fetchNeuralTtsUrl({
+        apiUrl: API_URL,
+        text,
+        voice: voiceOverride,
+        rate: 0.98,
+        onStatus: (statusText) => {
+          if (requestId === ttsRequestSeqRef.current && statusText) {
+            setLoadingAudioStatus(statusText);
+          }
+        }
+      });
+
+      if (requestId !== ttsRequestSeqRef.current) return;
+      if (!audioUrl) throw new Error("Audio URL unavailable");
+
+      const audio = new Audio(audioUrl);
+      audio.preload = "auto";
+      audio.volume = 0.92;
+      ttsAudioRef.current = audio;
+
+      audio.onended = () => {
+        if (ttsAudioRef.current === audio) {
+          ttsAudioRef.current = null;
+        }
+        if (requestId === ttsRequestSeqRef.current) {
+          setPlayingDialogueIdx(null);
+        }
+      };
+
+      audio.onerror = () => {
+        if (ttsAudioRef.current === audio) {
+          ttsAudioRef.current = null;
+        }
+        if (requestId === ttsRequestSeqRef.current) {
+          setPlayingDialogueIdx(null);
+        }
+      };
+
+      setLoadingAudioIdx(null);
+      setPlayingDialogueIdx(idx);
+      await audio.play();
+    } catch (err) {
+      if (requestId !== ttsRequestSeqRef.current) return;
+      setLoadingAudioIdx(null);
+
+      // Si fue cancelado o el navegador bloqueó el autoplay, no reproducir voz robótica como fallback
+      if (err?.name === "NotAllowedError" || err?.name === "AbortError") {
         setPlayingDialogueIdx(null);
         return;
       }
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = "en-GB";
-      utterance.rate = 0.95;
-      utterance.onend = () => setPlayingDialogueIdx(null);
-      utterance.onerror = () => setPlayingDialogueIdx(null);
+
+      console.warn("Neural TTS fallback to browser speech:", err?.message || err);
       setPlayingDialogueIdx(idx);
-      window.speechSynthesis.speak(utterance);
+      playBrowserFallbackSpeech({
+        text,
+        voiceId: voiceOverride,
+        rate: 0.98,
+        onEnd: () => {
+          if (requestId === ttsRequestSeqRef.current) setPlayingDialogueIdx(null);
+        },
+        onError: () => {
+          if (requestId === ttsRequestSeqRef.current) setPlayingDialogueIdx(null);
+        }
+      });
+    }
+  };
+
+  const handleChangeTutorVoice = (nextVoice) => {
+    setTutorVoice(nextVoice);
+    try {
+      localStorage.setItem(TUTOR_VOICE_STORAGE_KEY, nextVoice);
+    } catch {
+      // Ignore storage write errors
+    }
+    stopSpeaking();
+  };
+
+  const canEditCourseQuestions = authCtx.role === "admin" || Boolean(onEditQuestions);
+
+  const handleOpenQuestionEditor = () => {
+    if (!selectedCourse) return;
+    if (onEditQuestions) {
+      stopSpeaking();
+      onEditQuestions(selectedCourse);
+      return;
+    }
+    const cloned = JSON.parse(JSON.stringify(activeScenariosList || []));
+    setEditingScenarios(cloned);
+    setEditorScenarioIdx(Math.min(currentSc, Math.max(0, cloned.length - 1)));
+    setEditorQuestionIdx(0);
+    setIsQuestionEditorOpen(true);
+  };
+
+  const handleSaveEditedQuestions = async () => {
+    if (!selectedCourse?.id || savingQuestions) return;
+
+    const cleaned = (editingScenarios || [])
+      .map((sc, sIdx) => ({
+        num: String(sIdx + 1).padStart(2, "0"),
+        emoji: String(sc.emoji || "🗣️").trim() || "🗣️",
+        title: String(sc.title || `Scenario ${sIdx + 1}`).trim(),
+        topics: Array.isArray(sc.topics)
+          ? sc.topics.map((t) => String(t).trim()).filter(Boolean)
+          : [],
+        questions: (Array.isArray(sc.questions) ? sc.questions : [])
+          .map((qItem) => ({
+            q: String(qItem?.q || "").trim(),
+            hint:
+              String(qItem?.hint || "").trim() ||
+              "Use complete sentences and clear pronunciation.",
+            vocab: Array.isArray(qItem?.vocab)
+              ? qItem.vocab.map((v) => String(v).trim()).filter(Boolean)
+              : []
+          }))
+          .filter((qItem) => qItem.q.length > 0)
+      }))
+      .filter((sc) => sc.title && sc.questions.length > 0);
+
+    if (cleaned.length === 0) {
+      Swal.fire({
+        icon: "warning",
+        title: "Agrega al menos una pregunta",
+        text: "Cada escenario guardado debe tener título y al menos una pregunta en inglés.",
+        background: "#1e192b",
+        color: "#e8def9",
+        confirmButtonColor: "#7c3aed"
+      });
+      return;
+    }
+
+    setSavingQuestions(true);
+    try {
+      await axios.put(
+        `${API_URL}/products/${selectedCourse.id}`,
+        { speakingActivities: cleaned },
+        {
+          headers: authCtx.token ? { Authorization: `Bearer ${authCtx.token}` } : {}
+        }
+      );
+
+      setSelectedCourse((prev) => (prev ? { ...prev, speakingActivities: cleaned } : prev));
+      setInfoproductos((prev) =>
+        prev.map((c) => (c.id === selectedCourse.id ? { ...c, speakingActivities: cleaned } : c))
+      );
+      setCurrentSc(0);
+      setCurrentQ(0);
+      setIsQuestionEditorOpen(false);
+
+      if (isAiModalOpen) {
+        const firstSc = cleaned[0];
+        const firstQ = firstSc?.questions?.[0];
+        if (firstQ?.q) {
+          const updatedGreeting = `I updated our practice questions for "${selectedCourse?.nombre}". Let's practice "${firstSc.title}":\n\n"${firstQ.q}"`;
+          setChatMessages((prev) => [...prev, { role: "ai", content: updatedGreeting }]);
+        }
+      }
+
+      Swal.fire({
+        icon: "success",
+        title: "Preguntas guardadas",
+        text: `Se actualizaron ${cleaned.length} escenario(s) para "${selectedCourse.nombre}".`,
+        background: "#1e192b",
+        color: "#e8def9",
+        confirmButtonColor: "#7c3aed",
+        timer: 2200,
+        showConfirmButton: false
+      });
+    } catch (err) {
+      console.error("Error guardando preguntas del curso:", err);
+      Swal.fire({
+        icon: "error",
+        title: "No se pudieron guardar las preguntas",
+        text: err.response?.data?.error || err.message || "Intenta nuevamente.",
+        background: "#1e192b",
+        color: "#e8def9",
+        confirmButtonColor: "#7c3aed"
+      });
+    } finally {
+      setSavingQuestions(false);
     }
   };
 
   const handleOpenAiModal = () => {
     setIsAiModalOpen(true);
     if (chatMessages.length === 0) {
-      const greeting = `Hello! I am your AI Conversation Tutor for "${selectedCourse?.nombre || "this module"}". How would you like to practice today? You can speak using your microphone or type your questions or responses.`;
+      const sc = activeScenariosList[currentSc] || activeScenariosList[0];
+      const qObj = sc?.questions?.[currentQ] || sc?.questions?.[0];
+      const greeting = qObj?.q
+        ? `Hello! I am your AI Conversation Tutor for "${selectedCourse?.nombre || "this module"}". Let's practice "${sc.title}":\n\n"${qObj.q}"`
+        : `Hello! I am your AI Conversation Tutor for "${selectedCourse?.nombre || "this module"}". How would you like to practice today? You can speak using your microphone or type your questions or responses.`;
       setChatMessages([{ role: "ai", content: greeting }]);
-      speakText(greeting);
+      if (isAutoSpeakEnabled) {
+        speakText(greeting, "ai-msg-0");
+      }
     }
+  };
+
+  const handleSelectMaterialQuestionInTutor = (scIdx, qIdx) => {
+    const sc = activeScenariosList[scIdx];
+    const qObj = sc?.questions?.[qIdx];
+    if (!sc || !qObj?.q) return;
+
+    setCurrentSc(scIdx);
+    setCurrentQ(qIdx);
+
+    const promptMessage = `Let's practice "${sc.title}" (Question ${qIdx + 1}):\n\n"${qObj.q}"`;
+    const nextMsgIdx = chatMessages.length;
+    setChatMessages((prev) => [...prev, { role: "ai", content: promptMessage }]);
+    if (isAutoSpeakEnabled) {
+      speakText(promptMessage, `ai-msg-${nextMsgIdx}`);
+    }
+
+    setTimeout(() => {
+      chatMessagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }, 80);
+  };
+
+  const handleAdvanceMaterialQuestionInTutor = () => {
+    const curSc = activeScenariosList[currentSc] || activeScenariosList[0];
+    const totalQsInSc = curSc?.questions?.length || 0;
+    if (currentQ + 1 < totalQsInSc) {
+      handleSelectMaterialQuestionInTutor(currentSc, currentQ + 1);
+      return;
+    }
+    const nextSc = (currentSc + 1) % activeScenariosList.length;
+    handleSelectMaterialQuestionInTutor(nextSc, 0);
   };
 
   const handleCloseAiModal = () => {
@@ -1249,9 +1514,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
       recognitionRef.current?.stop();
       setIsAiListening(false);
     }
-    if ("speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
+    stopSpeaking();
   };
 
   const handleSendChatMessage = async (userText) => {
@@ -1263,15 +1526,32 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
     setChatMessages(newHistory);
     setIsAiResponding(true);
 
+    const sc = activeScenariosList[currentSc] || activeScenariosList[0];
+    const qObj = sc?.questions?.[currentQ] || sc?.questions?.[0];
+
     try {
       const res = await axios.post(
         `${API_URL}/api/pronunciation/chat`,
         {
           history: newHistory,
+          courseId: selectedCourse?.id || null,
           courseName: selectedCourse?.nombre || "General English",
+          courseCategory: selectedCourse?.categoria || "",
+          courseLevel: selectedCourse?.subcategoria || "",
+          courseAudience: selectedCourse?.audience || "estudiantes",
           courseInfo: selectedCourse?.descripcion || "",
-          speakingActivities: selectedCourse?.speakingActivities || [],
-          activeQuestion: SCENARIOS[currentSc]?.questions?.[currentQ]?.q || ""
+          courseFiles: selectedCourse?.archivos || [],
+          speakingActivities: activeScenariosList,
+          activeScenario: sc
+            ? {
+                num: sc.num,
+                title: sc.title,
+                topics: sc.topics,
+                hint: qObj?.hint || "",
+                vocab: qObj?.vocab || []
+              }
+            : null,
+          activeQuestion: qObj?.q || ""
         },
         {
           headers: authCtx.token ? { Authorization: `Bearer ${authCtx.token}` } : {}
@@ -1282,12 +1562,17 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
       const corrections = res.data?.corrections || [];
       const updatedMessages = [...newHistory, { role: "ai", content: reply, corrections }];
       setChatMessages(updatedMessages);
-      speakText(reply);
+      if (isAutoSpeakEnabled) {
+        speakText(reply, `ai-msg-${updatedMessages.length - 1}`);
+      }
     } catch (err) {
       console.warn("AI Chat request notice:", err);
       const fallbackReply = "That's a very clear response! How would you ask for the baggage drop counter?";
-      setChatMessages([...newHistory, { role: "ai", content: fallbackReply, corrections: [] }]);
-      speakText(fallbackReply);
+      const updatedMessages = [...newHistory, { role: "ai", content: fallbackReply, corrections: [] }];
+      setChatMessages(updatedMessages);
+      if (isAutoSpeakEnabled) {
+        speakText(fallbackReply, `ai-msg-${updatedMessages.length - 1}`);
+      }
     } finally {
       setIsAiResponding(false);
       setTimeout(() => {
@@ -1354,6 +1639,25 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
       .map((line) => line.replace(/^[-•✅\s]+/, "").trim())
       .filter(Boolean);
   };
+
+  const normalizeSearchText = (value = "") =>
+    String(value)
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
+
+  const normalizedCourseQuery = normalizeSearchText(courseSearch.trim());
+  const filteredInfoproductos = normalizedCourseQuery
+    ? infoproductos.filter((curso) => {
+        const fileNames = Array.isArray(curso.archivos)
+          ? curso.archivos.map((f) => f?.name || f?.nombre || "").join(" ")
+          : "";
+        const searchable = normalizeSearchText(
+          `${curso.nombre || ""} ${curso.categoria || ""} ${curso.descripcion || ""} ${fileNames}`
+        );
+        return searchable.includes(normalizedCourseQuery);
+      })
+    : infoproductos;
 
   const activeScenario = activeScenariosList[currentSc] || activeScenariosList[0];
   const activeQuestionObj = activeScenario.questions[currentQ] || activeScenario.questions[0];
@@ -1493,74 +1797,129 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                 </Link>
               </div>
             ) : (
-              <div className="grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-6 lg:gap-8">
-                {infoproductos.map((curso, idx) => {
-                  const coverImg =
-                    curso.imagenes && curso.imagenes.length > 0
-                      ? curso.imagenes[0].url || curso.imagenes[0]
-                      : "https://images.unsplash.com/photo-1522202176988-66273c2fd55f?w=800";
+              <>
+                {/* Buscador de cursos y material */}
+                <div className="max-w-xl mx-auto mb-8 sm:mb-10">
+                  <div className="relative flex items-center">
+                    <FiSearch className="w-4 h-4 sm:w-5 sm:h-5 text-on-surface-variant absolute left-4 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={courseSearch}
+                      onChange={(e) => setCourseSearch(e.target.value)}
+                      placeholder="Buscar curso, categoría o material..."
+                      aria-label="Buscar cursos y material de estudio"
+                      className="w-full pl-11 pr-11 py-3 sm:py-3.5 rounded-full bg-surface-container-low/90 border border-white/10 focus:border-primary/60 focus:ring-2 focus:ring-primary/20 outline-none text-sm sm:text-base text-on-surface placeholder:text-on-surface-variant/60 shadow-lg transition-all"
+                    />
+                    {courseSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setCourseSearch("")}
+                        aria-label="Limpiar búsqueda"
+                        className="absolute right-3 p-1.5 rounded-full text-on-surface-variant hover:text-on-surface hover:bg-white/10 transition-colors"
+                      >
+                        <FiX className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                  {normalizedCourseQuery && (
+                    <p className="text-center text-xs text-on-surface-variant mt-2.5">
+                      {filteredInfoproductos.length === 1
+                        ? "1 resultado encontrado"
+                        : `${filteredInfoproductos.length} resultados encontrados`}
+                    </p>
+                  )}
+                </div>
 
-                  const descItems = parseDescriptionList(curso.descripcion);
-
-                  return (
-                    <motion.div
-                      key={curso.id || idx}
-                      initial={{ opacity: 0, y: 30 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={{ duration: 0.5, delay: idx * 0.1 }}
-                      whileHover={{ y: -6 }}
-                      onClick={() => handleOpenCourse(curso)}
-                      className="bg-surface-container-low rounded-2xl sm:rounded-3xl overflow-hidden border border-white/5 hover:border-primary/40 shadow-xl transition-all duration-300 flex flex-col group cursor-pointer"
+                {filteredInfoproductos.length === 0 ? (
+                  <div className="text-center py-12 bg-surface-container-low rounded-3xl border border-white/5 max-w-lg mx-auto p-8 shadow-xl">
+                    <div className="w-14 h-14 rounded-full bg-primary-container/20 text-primary flex items-center justify-center mx-auto mb-4">
+                      <FiSearch className="w-6 h-6" />
+                    </div>
+                    <h3 className="text-lg font-bold text-on-surface mb-2">
+                      No encontramos cursos con &ldquo;{courseSearch.trim()}&rdquo;
+                    </h3>
+                    <p className="text-sm text-on-surface-variant mb-5">
+                      Prueba con otro nombre, categoría o palabra clave.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setCourseSearch("")}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-primary-container text-white font-semibold text-xs hover:brightness-110 transition-all"
                     >
-                      {/* Course Cover Image */}
-                      <div className="h-36 sm:h-52 relative overflow-hidden bg-surface-container">
-                        <img
-                          src={coverImg}
-                          alt={curso.nombre}
-                          className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-t from-surface-container-low via-transparent to-black/30"></div>
-                        <div className="absolute top-2.5 left-2.5 sm:top-4 sm:left-4">
-                          <span className="bg-surface-container-lowest/80 backdrop-blur-md text-secondary text-[10px] sm:text-[11px] font-bold px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full uppercase tracking-wider border border-white/10">
-                            {curso.categoria || "Activo • Acceso Total"}
-                          </span>
-                        </div>
-                      </div>
+                      Limpiar búsqueda
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-6 lg:gap-8">
+                    {filteredInfoproductos.map((curso, idx) => {
+                      const coverImg =
+                        curso.imagenes && curso.imagenes.length > 0
+                          ? curso.imagenes[0].url || curso.imagenes[0]
+                          : "https://images.unsplash.com/photo-1522202176988-66273c2fd55f?w=800";
 
-                      {/* Course Card Body */}
-                      <div className="p-3.5 sm:p-6 flex-1 flex flex-col justify-between">
-                        <div>
-                          <h2 className="font-extrabold text-sm sm:text-xl text-on-surface mb-2 sm:mb-3 group-hover:text-primary transition-colors leading-snug">
-                            {curso.nombre}
-                          </h2>
-                          <ul className="flex flex-col gap-1.5 sm:gap-2 mb-4 sm:mb-6">
-                            {descItems.slice(0, 3).map((item, i) => (
-                              <li key={i} className="flex items-start gap-1.5 sm:gap-2 text-xs text-on-surface-variant">
-                                <span
-                                  className="material-symbols-outlined text-[15px] sm:text-[16px] text-primary shrink-0 mt-0.5"
-                                  style={{ fontVariationSettings: "'FILL' 1" }}
-                                >
-                                  check_circle
-                                </span>
-                                <span className="line-clamp-2 leading-relaxed">{item}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
+                      const descItems = parseDescriptionList(curso.descripcion);
 
-                        <div className="pt-3 sm:pt-4 border-t border-white/5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1.5 sm:gap-0">
-                          <span className="text-[11px] sm:text-xs font-semibold text-outline uppercase tracking-wider">
-                            {curso.archivos?.length || 4} Materiales • 15 Escenarios IA
-                          </span>
-                          <span className="text-xs font-bold text-primary group-hover:translate-x-1 transition-transform flex items-center gap-1">
-                            Ver Materiales &rarr;
-                          </span>
-                        </div>
-                      </div>
-                    </motion.div>
-                  );
-                })}
-              </div>
+                      return (
+                        <motion.div
+                          key={curso.id || idx}
+                          initial={{ opacity: 0, y: 30 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ duration: 0.4, delay: Math.min(idx * 0.06, 0.3) }}
+                          whileHover={{ y: -6 }}
+                          onClick={() => handleOpenCourse(curso)}
+                          className="bg-surface-container-low rounded-2xl sm:rounded-3xl overflow-hidden border border-white/5 hover:border-primary/40 shadow-xl transition-all duration-300 flex flex-col group cursor-pointer"
+                        >
+                          {/* Course Cover Image */}
+                          <div className="h-36 sm:h-52 relative overflow-hidden bg-surface-container">
+                            <img
+                              src={coverImg}
+                              alt={curso.nombre}
+                              className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
+                            />
+                            <div className="absolute inset-0 bg-gradient-to-t from-surface-container-low via-transparent to-black/30"></div>
+                            <div className="absolute top-2.5 left-2.5 sm:top-4 sm:left-4">
+                              <span className="bg-surface-container-lowest/80 backdrop-blur-md text-secondary text-[10px] sm:text-[11px] font-bold px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full uppercase tracking-wider border border-white/10">
+                                {curso.categoria || "Activo • Acceso Total"}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Course Card Body */}
+                          <div className="p-3.5 sm:p-6 flex-1 flex flex-col justify-between">
+                            <div>
+                              <h2 className="font-extrabold text-sm sm:text-xl text-on-surface mb-2 sm:mb-3 group-hover:text-primary transition-colors leading-snug">
+                                {curso.nombre}
+                              </h2>
+                              <ul className="flex flex-col gap-1.5 sm:gap-2 mb-4 sm:mb-6">
+                                {descItems.slice(0, 3).map((item, i) => (
+                                  <li key={i} className="flex items-start gap-1.5 sm:gap-2 text-xs text-on-surface-variant">
+                                    <span
+                                      className="material-symbols-outlined text-[15px] sm:text-[16px] text-primary shrink-0 mt-0.5"
+                                      style={{ fontVariationSettings: "'FILL' 1" }}
+                                    >
+                                      check_circle
+                                    </span>
+                                    <span className="line-clamp-2 leading-relaxed">{item}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+
+                            <div className="pt-3 sm:pt-4 border-t border-white/5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1.5 sm:gap-0">
+                              <span className="text-[11px] sm:text-xs font-semibold text-outline uppercase tracking-wider">
+                                {curso.archivos?.length || 4} Materiales • 15 Escenarios IA
+                              </span>
+                              <span className="text-xs font-bold text-primary group-hover:translate-x-1 transition-transform flex items-center gap-1">
+                                Ver Materiales &rarr;
+                              </span>
+                            </div>
+                          </div>
+                        </motion.div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             )}
           </motion.div>
         )}
@@ -1883,7 +2242,8 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                     <div>
                       <span className="text-lg font-bold block leading-tight">💬 Conversar con Tutor IA</span>
                       <p className="text-xs text-white/85 mt-1.5 leading-relaxed">
-                        Practica libremente cualquiera de los 15 escenarios con corrección en vivo.
+                        Practica las preguntas de &ldquo;{selectedCourse?.nombre || "este material"}&rdquo; ({activeScenariosList.length}{" "}
+                        {activeScenariosList.length === 1 ? "escenario" : "escenarios"}) con corrección y voz humana en vivo.
                       </p>
                     </div>
                     <button
@@ -1891,7 +2251,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                       onClick={handleOpenAiModal}
                       className="w-full py-3 px-4 rounded-full bg-surface-container-lowest text-primary text-xs font-bold hover:bg-surface-container transition-colors shadow-md flex items-center justify-center gap-2 text-center active:scale-95"
                     >
-                      <span>Iniciar Práctica Libre</span>
+                      <span>Iniciar Práctica del Material</span>
                       <span className="material-symbols-outlined text-[16px]">forum</span>
                     </button>
                   </div>
@@ -2254,20 +2614,33 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                         "></div>
 
                         <p className="text-[11px] tracking-[2.5px] uppercase text-secondary font-bold mb-1.5 relative z-10">
-                          B1 / B2 · British English
+                          {selectedCourse?.subcategoria || "B1 / B2 · English Practice"}
                         </p>
                         <p className="text-xs font-bold text-on-surface-variant tracking-[1.5px] uppercase mb-1 relative z-10">
-                          {activeScenariosList.length} Speaking Scenarios for
+                          {activeScenariosList.length} {activeScenariosList.length === 1 ? "Speaking Scenario" : "Speaking Scenarios"} for
                         </p>
                         <h1 className="text-2xl sm:text-3xl font-extrabold text-on-surface leading-tight mb-1.5 relative z-10">
-                          Travel{" "}
                           <span className="text-transparent bg-clip-text bg-gradient-to-r from-primary via-secondary to-tertiary">
-                            &amp; Daily Life
+                            {selectedCourse?.nombre || "Course Speaking Practice"}
                           </span>
                         </h1>
                         <p className="text-xs text-on-surface-variant mb-4 relative z-10">
-                          Choose a scenario · Record · Get full AI feedback
+                          {hasCustomQuestions
+                            ? "Preguntas personalizadas del material · Graba y recibe feedback con IA"
+                            : "Preguntas basadas en el material · Graba y recibe feedback con IA"}
                         </p>
+                        {canEditCourseQuestions && (
+                          <div className="relative z-10 mb-3">
+                            <button
+                              type="button"
+                              onClick={handleOpenQuestionEditor}
+                              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white transition-colors"
+                            >
+                              <span className="material-symbols-outlined text-[15px]">edit</span>
+                              <span>Editar preguntas del material (Admin)</span>
+                            </button>
+                          </div>
+                        )}
 
                         <div className="inline-flex items-center gap-2 bg-surface-container-lowest/90 border border-primary/30 rounded-full px-5 py-1.5 text-xs text-on-surface-variant shadow-md relative z-10">
                           <span
@@ -2841,7 +3214,7 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[6000] bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-6"
+            className="fixed inset-0 z-[6000] bg-black/85 flex items-center justify-center p-3 sm:p-6"
           >
             <motion.div
               initial={{ scale: 0.95, y: 20 }}
@@ -2863,18 +3236,56 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                       <span className="w-2 h-2 rounded-full bg-secondary animate-pulse shrink-0"></span>
                     </div>
                     <span className="text-[11px] text-on-surface-variant truncate">
-                      Powered by Google Gemini • Detección fonética y corrección activa
+                      Powered by Google Gemini • Voz Neural Humana HD
                     </span>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                  <select
+                    value={tutorVoice}
+                    onChange={(e) => handleChangeTutorVoice(e.target.value)}
+                    aria-label="Seleccionar voz del Tutor IA"
+                    title="Elegir voz humana del Tutor IA"
+                    className="hidden sm:block h-8 px-2.5 rounded-full bg-surface-container-high border border-white/10 text-[11px] font-medium text-on-surface outline-none focus:border-primary/50 cursor-pointer"
+                  >
+                    {TUTOR_VOICES.map((v) => (
+                      <option key={v.id} value={v.id} className="bg-[#1b1528] text-white">
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !isAutoSpeakEnabled;
+                      setIsAutoSpeakEnabled(next);
+                      if (!next) stopSpeaking();
+                    }}
+                    title={isAutoSpeakEnabled ? "Silenciar lectura automática" : "Activar lectura automática"}
+                    className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+                      isAutoSpeakEnabled
+                        ? "bg-primary/20 text-primary hover:bg-primary/30"
+                        : "bg-surface-container-high text-on-surface-variant hover:text-on-surface"
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-[18px]">
+                      {isAutoSpeakEnabled ? "volume_up" : "volume_off"}
+                    </span>
+                  </button>
                   <Link
                     to="/chat"
                     state={{
+                      courseId: selectedCourse?.id,
                       courseName: selectedCourse?.nombre,
+                      courseCategory: selectedCourse?.categoria,
+                      courseLevel: selectedCourse?.subcategoria,
+                      courseAudience: selectedCourse?.audience,
                       courseInfo: selectedCourse?.descripcion,
-                      speakingActivities: selectedCourse?.speakingActivities || []
+                      courseFiles: selectedCourse?.archivos || [],
+                      speakingActivities: activeScenariosList,
+                      activeScenario,
+                      activeQuestion: activeQuestionObj?.q || ""
                     }}
                     title="Abrir en pantalla completa"
                     className="w-8 h-8 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center transition-colors"
@@ -2891,6 +3302,67 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                 </div>
               </div>
 
+              {/* Preguntas del Material (Selector rápido + Edición Admin) */}
+              <div className="bg-surface-container/80 px-4 sm:px-6 py-2.5 border-b border-white/10 flex flex-col gap-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-secondary shrink-0">
+                      Pregunta del material:
+                    </span>
+                    <select
+                      value={`${currentSc}:${currentQ}`}
+                      onChange={(e) => {
+                        const [sIdx, qIdx] = e.target.value.split(":").map(Number);
+                        handleSelectMaterialQuestionInTutor(sIdx, qIdx);
+                      }}
+                      aria-label="Seleccionar pregunta del material"
+                      className="flex-1 min-w-0 h-8 px-2.5 rounded-xl bg-surface-container-lowest border border-white/10 text-xs text-on-surface outline-none focus:border-primary/50 truncate cursor-pointer"
+                    >
+                      {activeScenariosList.map((scItem, sIdx) =>
+                        (scItem.questions || []).map((qItem, qIdx) => (
+                          <option
+                            key={`${sIdx}:${qIdx}`}
+                            value={`${sIdx}:${qIdx}`}
+                            className="bg-[#1b1528] text-white"
+                          >
+                            {scItem.num || sIdx + 1}.{qIdx + 1} · {scItem.title} — {qItem.q}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleAdvanceMaterialQuestionInTutor}
+                      className="h-8 px-3 rounded-xl bg-primary/20 hover:bg-primary/30 text-primary text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
+                      title="Practicar la siguiente pregunta del material"
+                    >
+                      <span>Siguiente</span>
+                      <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
+                    </button>
+                    {canEditCourseQuestions && (
+                      <button
+                        type="button"
+                        onClick={handleOpenQuestionEditor}
+                        className="h-8 px-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
+                        title="Editar preguntas del material como administrador"
+                      >
+                        <span className="material-symbols-outlined text-[14px]">edit</span>
+                        <span>Editar</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {activeQuestionObj?.hint && (
+                  <p className="text-[11px] text-on-surface-variant truncate">
+                    <span className="text-primary font-semibold">Tip:</span> {activeQuestionObj.hint}
+                  </p>
+                )}
+              </div>
+
               {/* Chat Messages Body */}
               <div data-lenis-prevent className="flex-1 overflow-y-auto p-4 sm:p-6 flex flex-col gap-4">
                 {chatMessages.map((msg, idx) => {
@@ -2902,19 +3374,32 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                         isAi ? "self-start" : "self-end"
                       }`}
                     >
-                      <div className="flex items-center gap-1.5 text-[10px] text-outline px-1">
+                      <div className="flex items-center gap-2 text-[10px] text-outline px-1">
                         <span>{isAi ? "Tutor IA" : "Tú"}</span>
-                        {isAi && (
-                          <button
-                            type="button"
-                            onClick={() => speakText(msg.content)}
-                            title="Escuchar pronunciación"
-                            className="hover:text-primary transition-colors flex items-center gap-0.5"
-                          >
-                            <span className="material-symbols-outlined text-[14px]">volume_up</span>
-                            <span>Escuchar</span>
-                          </button>
-                        )}
+                        {isAi && (() => {
+                          const msgAudioKey = `ai-msg-${idx}`;
+                          const isLoadingThis = loadingAudioIdx === msgAudioKey;
+                          const isPlayingThis = playingDialogueIdx === msgAudioKey;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => speakText(msg.content, msgAudioKey)}
+                              title={isPlayingThis ? "Detener audio" : "Escuchar pronunciación con voz humana HD"}
+                              className={`transition-colors flex items-center gap-1 ${
+                                isPlayingThis || isLoadingThis
+                                  ? "text-primary font-semibold"
+                                  : "hover:text-primary"
+                              }`}
+                            >
+                              <span className={`material-symbols-outlined text-[14px] ${isLoadingThis ? "animate-pulse" : ""}`}>
+                                {isPlayingThis ? "stop_circle" : isLoadingThis ? "graphic_eq" : "volume_up"}
+                              </span>
+                              <span>
+                                {isLoadingThis ? loadingAudioStatus : isPlayingThis ? "Detener" : "Escuchar"}
+                              </span>
+                            </button>
+                          );
+                        })()}
                       </div>
 
                       <div
@@ -3010,6 +3495,349 @@ export default function MisCursos({ previewCourse = null, onClosePreview = null 
                   className="w-11 h-11 rounded-full bg-primary-container disabled:opacity-40 text-white flex items-center justify-center shrink-0 hover:scale-105 active:scale-95 transition-all shadow-md"
                 >
                   <span className="material-symbols-outlined text-[18px]">send</span>
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ======================================================== */}
+      {/* 4. EDITOR ADMIN DE PREGUNTAS DEL MATERIAL (EN LINEA)     */}
+      {/* ======================================================== */}
+      <AnimatePresence>
+        {isQuestionEditorOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[7000] bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-6"
+          >
+            <motion.div
+              initial={{ scale: 0.96, y: 16 }}
+              animate={{ scale: 1, y: 0 }}
+              exit={{ scale: 0.96, y: 16 }}
+              className="bg-surface-container-low border border-white/10 rounded-3xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden"
+            >
+              <div className="bg-surface-container-lowest/90 px-6 py-4 border-b border-white/10 flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <span className="text-[10px] font-bold uppercase tracking-widest text-secondary block">
+                    Modo Administrador
+                  </span>
+                  <h3 className="text-base font-bold text-on-surface truncate">
+                    Editar Preguntas del Material • {selectedCourse?.nombre}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsQuestionEditorOpen(false)}
+                  className="w-8 h-8 rounded-full bg-surface-container-high text-on-surface-variant hover:text-white flex items-center justify-center transition-colors shrink-0"
+                >
+                  <span className="material-symbols-outlined text-[18px]">close</span>
+                </button>
+              </div>
+
+              <div data-lenis-prevent className="flex-1 overflow-y-auto p-5 grid grid-cols-1 md:grid-cols-12 gap-5">
+                {/* Escenarios */}
+                <div className="md:col-span-4 flex flex-col gap-2">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-xs font-bold uppercase tracking-wider text-on-surface-variant">
+                      Escenarios ({editingScenarios.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextIdx = editingScenarios.length;
+                        setEditingScenarios((prev) => [
+                          ...prev,
+                          {
+                            num: String(nextIdx + 1).padStart(2, "0"),
+                            emoji: "💬",
+                            title: `${selectedCourse?.nombre || "Material"} — Escenario ${nextIdx + 1}`,
+                            topics: ["speaking", "vocabulary"],
+                            questions: [
+                              {
+                                q: "",
+                                hint: "Use complete sentences and clear pronunciation.",
+                                vocab: []
+                              }
+                            ]
+                          }
+                        ]);
+                        setEditorScenarioIdx(nextIdx);
+                        setEditorQuestionIdx(0);
+                      }}
+                      className="text-xs font-semibold text-primary hover:underline"
+                    >
+                      + Nuevo
+                    </button>
+                  </div>
+
+                  <div className="flex flex-col gap-2 max-h-[380px] overflow-y-auto pr-1">
+                    {editingScenarios.map((scItem, sIdx) => (
+                      <div
+                        key={sIdx}
+                        onClick={() => {
+                          setEditorScenarioIdx(sIdx);
+                          setEditorQuestionIdx(0);
+                        }}
+                        className={`p-3 rounded-2xl border cursor-pointer flex items-center justify-between gap-2 transition-colors ${
+                          sIdx === editorScenarioIdx
+                            ? "bg-primary-container/25 border-primary text-white"
+                            : "bg-surface-container border-white/5 text-on-surface-variant hover:text-on-surface"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span>{scItem.emoji || "🗣️"}</span>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold truncate">
+                              {scItem.title || `Escenario ${sIdx + 1}`}
+                            </p>
+                            <p className="text-[10px] opacity-75">
+                              {scItem.questions?.length || 0} pregunta(s)
+                            </p>
+                          </div>
+                        </div>
+                        {editingScenarios.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingScenarios((prev) => prev.filter((_, i) => i !== sIdx));
+                              setEditorScenarioIdx(0);
+                              setEditorQuestionIdx(0);
+                            }}
+                            className="text-xs text-error/80 hover:text-error px-1.5"
+                            title="Eliminar escenario"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Preguntas del escenario seleccionado */}
+                {(() => {
+                  const curSc = editingScenarios[editorScenarioIdx] || editingScenarios[0];
+                  const curQ = curSc?.questions?.[editorQuestionIdx] || curSc?.questions?.[0];
+                  if (!curSc) return null;
+
+                  return (
+                    <div className="md:col-span-8 bg-surface-container rounded-2xl p-4 border border-white/10 flex flex-col gap-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                        <div className="sm:col-span-2">
+                          <label className="text-[10px] uppercase tracking-wider text-on-surface-variant font-bold block mb-1">
+                            Emoji
+                          </label>
+                          <input
+                            type="text"
+                            value={curSc.emoji || "🗣️"}
+                            onChange={(e) =>
+                              setEditingScenarios((prev) =>
+                                prev.map((item, i) =>
+                                  i === editorScenarioIdx ? { ...item, emoji: e.target.value } : item
+                                )
+                              )
+                            }
+                            className="w-full h-9 px-2 rounded-xl bg-surface-container-lowest border border-white/10 text-center text-sm text-white"
+                          />
+                        </div>
+                        <div className="sm:col-span-10">
+                          <label className="text-[10px] uppercase tracking-wider text-on-surface-variant font-bold block mb-1">
+                            Título del Escenario
+                          </label>
+                          <input
+                            type="text"
+                            value={curSc.title || ""}
+                            onChange={(e) =>
+                              setEditingScenarios((prev) =>
+                                prev.map((item, i) =>
+                                  i === editorScenarioIdx ? { ...item, title: e.target.value } : item
+                                )
+                              )
+                            }
+                            className="w-full h-9 px-3 rounded-xl bg-surface-container-lowest border border-white/10 text-xs text-white"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(curSc.questions || []).map((_, qIdx) => (
+                            <button
+                              key={qIdx}
+                              type="button"
+                              onClick={() => setEditorQuestionIdx(qIdx)}
+                              className={`h-8 px-3 rounded-xl text-xs font-semibold transition-colors ${
+                                qIdx === editorQuestionIdx
+                                  ? "bg-primary-container text-white"
+                                  : "bg-surface-container-lowest text-on-surface-variant border border-white/10"
+                              }`}
+                            >
+                              Pregunta {qIdx + 1}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextQIdx = (curSc.questions || []).length;
+                              setEditingScenarios((prev) =>
+                                prev.map((item, i) =>
+                                  i === editorScenarioIdx
+                                    ? {
+                                        ...item,
+                                        questions: [
+                                          ...(item.questions || []),
+                                          {
+                                            q: "",
+                                            hint: "Use complete sentences and clear pronunciation.",
+                                            vocab: []
+                                          }
+                                        ]
+                                      }
+                                    : item
+                                )
+                              );
+                              setEditorQuestionIdx(nextQIdx);
+                            }}
+                            className="h-8 px-3 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/20 text-white transition-colors"
+                          >
+                            + Pregunta
+                          </button>
+                        </div>
+
+                        {(curSc.questions || []).length > 1 && curQ && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingScenarios((prev) =>
+                                prev.map((item, i) =>
+                                  i === editorScenarioIdx
+                                    ? {
+                                        ...item,
+                                        questions: item.questions.filter((_, qi) => qi !== editorQuestionIdx)
+                                      }
+                                    : item
+                                )
+                              );
+                              setEditorQuestionIdx(0);
+                            }}
+                            className="text-xs text-error hover:underline"
+                          >
+                            Eliminar pregunta
+                          </button>
+                        )}
+                      </div>
+
+                      {curQ && (
+                        <div className="space-y-3">
+                          <div>
+                            <label className="text-[10px] uppercase tracking-wider text-on-surface-variant font-bold block mb-1">
+                              Pregunta en Inglés (relacionada al material)
+                            </label>
+                            <textarea
+                              rows={3}
+                              value={curQ.q || ""}
+                              placeholder="Escribe la pregunta en inglés sobre este material..."
+                              onChange={(e) =>
+                                setEditingScenarios((prev) =>
+                                  prev.map((item, i) =>
+                                    i === editorScenarioIdx
+                                      ? {
+                                          ...item,
+                                          questions: item.questions.map((qObj, qi) =>
+                                            qi === editorQuestionIdx ? { ...qObj, q: e.target.value } : qObj
+                                          )
+                                        }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="w-full p-3 rounded-xl bg-surface-container-lowest border border-white/10 text-xs text-white placeholder:text-outline"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="text-[10px] uppercase tracking-wider text-on-surface-variant font-bold block mb-1">
+                              Sugerencia / Hint para el Estudiante
+                            </label>
+                            <input
+                              type="text"
+                              value={curQ.hint || ""}
+                              onChange={(e) =>
+                                setEditingScenarios((prev) =>
+                                  prev.map((item, i) =>
+                                    i === editorScenarioIdx
+                                      ? {
+                                          ...item,
+                                          questions: item.questions.map((qObj, qi) =>
+                                            qi === editorQuestionIdx ? { ...qObj, hint: e.target.value } : qObj
+                                          )
+                                        }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="w-full h-9 px-3 rounded-xl bg-surface-container-lowest border border-white/10 text-xs text-white"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="text-[10px] uppercase tracking-wider text-on-surface-variant font-bold block mb-1">
+                              Vocabulario Clave (separado por comas)
+                            </label>
+                            <input
+                              type="text"
+                              value={Array.isArray(curQ.vocab) ? curQ.vocab.join(", ") : ""}
+                              onChange={(e) =>
+                                setEditingScenarios((prev) =>
+                                  prev.map((item, i) =>
+                                    i === editorScenarioIdx
+                                      ? {
+                                          ...item,
+                                          questions: item.questions.map((qObj, qi) =>
+                                            qi === editorQuestionIdx
+                                              ? {
+                                                  ...qObj,
+                                                  vocab: e.target.value
+                                                    .split(",")
+                                                    .map((v) => v.trim())
+                                                    .filter(Boolean)
+                                                }
+                                              : qObj
+                                          )
+                                        }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="w-full h-9 px-3 rounded-xl bg-surface-container-lowest border border-white/10 text-xs text-white"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div className="bg-surface-container-lowest/90 px-6 py-4 border-t border-white/10 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() => setIsQuestionEditorOpen(false)}
+                  className="px-4 py-2 rounded-full bg-surface-container-high text-xs font-semibold text-on-surface-variant hover:text-white transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={savingQuestions}
+                  onClick={handleSaveEditedQuestions}
+                  className="px-5 py-2 rounded-full bg-primary-container text-xs font-bold text-white hover:brightness-110 disabled:opacity-50 transition-all"
+                >
+                  {savingQuestions ? "Guardando..." : "Guardar Preguntas del Material"}
                 </button>
               </div>
             </motion.div>

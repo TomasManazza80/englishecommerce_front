@@ -2096,22 +2096,6 @@ const FormularioEditarModal = ({
                               </div>
 
                               <div className="flex items-center gap-1.5 shrink-0">
-                                {(fileItem.badge === "PDF" || meta.badge === "PDF") && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      generateScenariosFromPdfPayload({
-                                        pdfBase64: fileItem._pdfBase64,
-                                        pdfUrl: fileItem.url,
-                                        fileName
-                                      })
-                                    }
-                                    disabled={generatingFromPdf}
-                                    className="h-8 px-2.5 rounded-xl bg-white border border-[#E2E2DC] hover:bg-[#19191B] text-neutral-700 hover:text-white text-[11px] font-medium transition-colors inline-flex items-center gap-1 whitespace-nowrap"
-                                  >
-                                    <FiCpu className="w-3.5 h-3.5" /> + IA
-                                  </button>
-                                )}
                                 <button
                                   type="button"
                                   onClick={() => handleRemoveCourseFile(idx)}
@@ -2682,6 +2666,10 @@ const FormularioEditarModal = ({
             <MisCursos
               previewCourse={editado}
               onClosePreview={() => setShowPurchasedPreviewModal(false)}
+              onEditQuestions={() => {
+                setShowPurchasedPreviewModal(false);
+                setStep(3);
+              }}
             />,
             document.body
           )}
@@ -3781,6 +3769,13 @@ const InventarioProductos = () => {
           <MisCursos
             previewCourse={purchasedPreviewProduct}
             onClosePreview={() => setPurchasedPreviewProduct(null)}
+            onEditQuestions={(course) => {
+              const target = course || purchasedPreviewProduct;
+              setPurchasedPreviewProduct(null);
+              if (target) {
+                setEditModalState({ product: target, initialTab: 3 });
+              }
+            }}
           />,
           document.body
         )}
