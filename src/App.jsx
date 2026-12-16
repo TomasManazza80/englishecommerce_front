@@ -11,8 +11,24 @@ import ScrollToTop from "./components/ScrollToTop";
 
 const API_URL = import.meta.env.VITE_API_URL;
 
+function getValidStoredToken() {
+  const raw = localStorage.getItem("token");
+  if (!raw) return null;
+  try {
+    const decoded = jwtDecode(raw);
+    if ((decoded?.exp && decoded.exp * 1000 <= Date.now()) || !decoded?.email) {
+      localStorage.removeItem("token");
+      return null;
+    }
+    return raw;
+  } catch {
+    localStorage.removeItem("token");
+    return null;
+  }
+}
+
 function App() {
-  const [token, setToken] = useState(localStorage.getItem("token") || null);
+  const [token, setToken] = useState(() => getValidStoredToken());
   const [role, setRole] = useState(null);
   const lenisRef = useRef();
 
@@ -46,6 +62,12 @@ function App() {
       if (token) {
         try {
           const decoded = jwtDecode(token);
+          if ((decoded?.exp && decoded.exp * 1000 <= Date.now()) || !decoded?.email) {
+            localStorage.removeItem("token");
+            setToken(null);
+            setRole(null);
+            return;
+          }
           const response = await axios.get(`${API_URL}/role/${decoded.email}`, {
             headers: { Authorization: `Bearer ${token}` }
           });

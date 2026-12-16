@@ -23,8 +23,23 @@ body {
 
 /* Anti-Print Protection for Course Materials */
 @media print {
-  body {
+  body:not(.allow-map-print) {
     display: none !important;
+  }
+
+  body.allow-map-print > *:not(#map-print-iframe) {
+    display: none !important;
+  }
+
+  #map-print-iframe {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100vw !important;
+    height: 100vh !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    border: 0 !important;
+    z-index: 999999 !important;
   }
 }
 

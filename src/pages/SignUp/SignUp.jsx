@@ -1,19 +1,24 @@
 import { Formik, Form, Field, ErrorMessage } from "formik";
 
 import * as Yup from "yup";
-import { NavLink, useNavigate } from "react-router-dom";
+import { NavLink, useNavigate, useLocation } from "react-router-dom";
 import axios from "axios";
+import { jwtDecode } from "jwt-decode";
 import { FiUser, FiPhone, FiMail, FiLock, FiArrowRight, FiActivity } from "react-icons/fi";
 import authContext from "../../store/store";
 import { useContext, useEffect } from "react";
 import { motion } from "framer-motion";
 import logo from "../../images/logoingles.png";
+import GoogleAuthButton from "../../components/GoogleAuthButton";
 
 const API_URL = import.meta.env.VITE_API_URL;
 
 function SignUp() {
   const authCtx = useContext(authContext);
   const navigate = useNavigate();
+  const location = useLocation();
+  const redirectParam = new URLSearchParams(location.search).get("redirect") || location.state?.from || "";
+  const safeRedirect = redirectParam.startsWith("/") ? redirectParam : "";
 
   const initialValues = {
     name: "",
@@ -40,14 +45,28 @@ function SignUp() {
       const data = {
         name: values.name,
         number: values.number,
-        email: values.email,
+        email: values.email.trim().toLowerCase(),
         password: values.password,
       };
 
       await axios.post(`${API_URL}/createuser`, data);
-      navigate("/login");
+
+      try {
+        const loginRes = await axios.post(`${API_URL}/login`, {
+          email: data.email,
+          password: data.password,
+        });
+        if (loginRes.data?.token) {
+          localStorage.setItem("token", loginRes.data.token);
+          authCtx.setToken(loginRes.data.token);
+          navigate(safeRedirect || "/");
+          return;
+        }
+      } catch (_) {}
+
+      navigate(safeRedirect ? `/login?redirect=${encodeURIComponent(safeRedirect)}` : "/login");
     } catch (error) {
-      setStatus("Error creating account. Please try again.");
+      setStatus(error.response?.data?.message || "Error creating account. Please try again.");
     } finally {
       setSubmitting(false);
     }
@@ -57,9 +76,24 @@ function SignUp() {
 
   useEffect(() => {
     const token = localStorage.getItem("token");
-    authCtx.setToken(token);
-    if (token) navigate("/");
-  }, [authCtx, navigate]);
+    if (!token) {
+      authCtx.setToken(null);
+      return;
+    }
+    try {
+      const decoded = jwtDecode(token);
+      if ((decoded?.exp && decoded.exp * 1000 <= Date.now()) || !decoded?.email) {
+        localStorage.removeItem("token");
+        authCtx.setToken(null);
+        return;
+      }
+      authCtx.setToken(token);
+      navigate(safeRedirect || "/");
+    } catch {
+      localStorage.removeItem("token");
+      authCtx.setToken(null);
+    }
+  }, [authCtx, navigate, safeRedirect]);
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-[#f8f3f6] text-[#1d1d1d] font-sans p-6 selection:bg-[#9b59b6] selection:text-white pt-24">
@@ -237,14 +271,14 @@ function SignUp() {
             )}
           </Formik>
 
-
+          <GoogleAuthButton mode="signup" redirectTo={safeRedirect || "/"} />
 
           {/* FOOTER */}
           <div className="mt-8 text-center bg-[#f8f3f6] p-4 rounded-2xl border border-[#f0dff3]">
             <p className="text-sm text-gray-600 font-medium">
               Already have an account?{" "}
               <NavLink
-                to="/login"
+                to={safeRedirect ? `/login?redirect=${encodeURIComponent(safeRedirect)}` : "/login"}
                 className="font-bold text-[#9b59b6] hover:text-[#9d5fb0] transition-colors ml-1"
               >
                 Log in

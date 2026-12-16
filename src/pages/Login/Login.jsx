@@ -1,18 +1,23 @@
 import { useContext, useEffect } from "react";
 import { Formik, Form, Field, ErrorMessage } from "formik";
-import { NavLink, useNavigate } from "react-router-dom";
+import { NavLink, useNavigate, useLocation } from "react-router-dom";
 import axios from "axios";
 import * as Yup from "yup";
+import { jwtDecode } from "jwt-decode";
 import authContext from "../../store/store";
 import { FiMail, FiLock, FiArrowRight, FiActivity } from "react-icons/fi";
 import { motion } from "framer-motion";
 import logo from "../../images/logoingles.png";
+import GoogleAuthButton from "../../components/GoogleAuthButton";
 
 const API_URL = import.meta.env.VITE_API_URL;
 
 function Login() {
   const navigate = useNavigate();
+  const location = useLocation();
   const authCtx = useContext(authContext);
+  const redirectParam = new URLSearchParams(location.search).get("redirect") || location.state?.from || "";
+  const safeRedirect = redirectParam.startsWith("/") ? redirectParam : "";
 
   const initialValues = {
     email: "",
@@ -29,14 +34,14 @@ function Login() {
   const onSubmit = async (values, { setSubmitting, setStatus }) => {
     try {
       const data = {
-        email: values.email,
+        email: values.email.trim().toLowerCase(),
         password: values.password,
       };
 
       const response = await axios.post(`${API_URL}/login`, data);
-      authCtx.setToken(response.data.token);
       localStorage.setItem("token", response.data.token);
-      navigate("/");
+      authCtx.setToken(response.data.token);
+      navigate(safeRedirect || "/");
     } catch (error) {
       setStatus({
         error: error.response?.data?.message || "Invalid credentials. Please try again.",
@@ -48,11 +53,24 @@ function Login() {
 
   useEffect(() => {
     const token = localStorage.getItem("token");
-    authCtx.setToken(token);
-    if (token) {
-      navigate("/admin");
+    if (!token) {
+      authCtx.setToken(null);
+      return;
     }
-  }, [authCtx, navigate]);
+    try {
+      const decoded = jwtDecode(token);
+      if ((decoded?.exp && decoded.exp * 1000 <= Date.now()) || !decoded?.email) {
+        localStorage.removeItem("token");
+        authCtx.setToken(null);
+        return;
+      }
+      authCtx.setToken(token);
+      navigate(safeRedirect || "/");
+    } catch {
+      localStorage.removeItem("token");
+      authCtx.setToken(null);
+    }
+  }, [authCtx, navigate, safeRedirect]);
 
   return (
     <div className="min-h-screen bg-[#f8f3f6] flex items-center justify-center p-6 text-[#1d1d1d] font-sans selection:bg-[#9b59b6] selection:text-white pt-24">
@@ -187,14 +205,14 @@ function Login() {
             )}
           </Formik>
 
-
+          <GoogleAuthButton mode="signin" redirectTo={safeRedirect || "/"} />
 
           {/* Registro */}
           <div className="mt-8 text-center bg-[#f8f3f6] p-4 rounded-2xl border border-[#f0dff3]">
             <p className="text-sm text-gray-600 font-medium">
               Don't have an account?{" "}
               <NavLink
-                to="/signup"
+                to={safeRedirect ? `/signup?redirect=${encodeURIComponent(safeRedirect)}` : "/signup"}
                 className="font-bold text-[#9b59b6] hover:text-[#8e44ad] transition-colors ml-1"
               >
                 Sign up
