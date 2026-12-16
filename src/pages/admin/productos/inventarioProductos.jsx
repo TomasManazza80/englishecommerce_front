@@ -25,14 +25,34 @@ import {
   FiImage,
   FiChevronLeft,
   FiChevronRight,
-  FiBookOpen
+  FiBookOpen,
+  FiDownload,
+  FiLock,
+  FiLayers,
+  FiSliders
 } from "react-icons/fi";
 import Swal from "sweetalert2";
 import ProductInfoModal from "../ProductInfoModal";
 import PhotoshopColorPicker from "../../../components/admin/PhotoshopColorPicker";
 import CategoryManager from "../../../components/admin/CategoryManager";
+import HomeCategoryManagerModal from "../../../components/admin/HomeCategoryManagerModal";
 import CoverImageCropModal from "../../../components/admin/CoverImageCropModal";
+import FilePermissionSwitches, {
+  FilePermissionsSummaryBar
+} from "../../../components/admin/FilePermissionSwitches";
 import MisCursos from "../../MisCursos/MisCursos";
+import {
+  buildUpdatedFilePermissions,
+  withDefaultFilePermissions,
+  getFilePermissionBadgeMeta,
+  getSafeWebPreviewUrl
+} from "../../../utils/mapPrintPolicy";
+import { isFileDownloadAllowed } from "../../../utils/courseFileUtils";
+import {
+  DEFAULT_HOME_CATEGORIES,
+  resolveCourseHomeCategorySlug,
+  findHomeCategoryByCourse
+} from "../../../utils/homeCategoryUtils";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -217,7 +237,8 @@ const normalizeCourseScenarios = (rawActivities) => {
 // ── UTILIDAD: DETECTAR METADATOS DE ARCHIVOS (PPT, PDF, WORD) ──
 const detectFileMetadata = (fileName = "", mimeType = "") => {
   const ext = String(fileName).split(".").pop().toLowerCase();
-  if (["ppt", "pptx"].includes(ext) || String(mimeType).includes("presentation") || String(mimeType).includes("powerpoint")) {
+  const mime = String(mimeType).toLowerCase();
+  if (["ppt", "pptx", "ppsx"].includes(ext) || mime.includes("presentation") || mime.includes("powerpoint")) {
     return {
       badge: "PPT",
       label: "PowerPoint",
@@ -226,13 +247,40 @@ const detectFileMetadata = (fileName = "", mimeType = "") => {
       iconBg: "bg-[#FFF1EB] text-[#F36B2B] border border-[#FDE0D3]"
     };
   }
-  if (["doc", "docx"].includes(ext) || String(mimeType).includes("word") || String(mimeType).includes("msword")) {
+  if (["doc", "docx", "rtf"].includes(ext) || mime.includes("word") || mime.includes("msword")) {
     return {
       badge: "WORD",
       label: "Word",
       fileType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       colorClass: "bg-[#F3F2EE] text-neutral-700 border-[#ECECE6]",
       iconBg: "bg-[#F3F2EE] text-neutral-700 border border-[#ECECE6]"
+    };
+  }
+  if (["png", "jpg", "jpeg", "webp", "gif"].includes(ext) || mime.startsWith("image/")) {
+    return {
+      badge: "IMG",
+      label: "Imagen",
+      fileType: mime || "image/png",
+      colorClass: "bg-sky-50 text-sky-700 border-sky-200",
+      iconBg: "bg-sky-50 text-sky-700 border border-sky-200"
+    };
+  }
+  if (["mp4", "webm", "mov", "m4v"].includes(ext) || mime.includes("video")) {
+    return {
+      badge: "VID",
+      label: "Video",
+      fileType: mime || "video/mp4",
+      colorClass: "bg-purple-50 text-purple-700 border-purple-200",
+      iconBg: "bg-purple-50 text-purple-700 border border-purple-200"
+    };
+  }
+  if (["mp3", "wav", "ogg", "m4a"].includes(ext) || mime.includes("audio")) {
+    return {
+      badge: "AUD",
+      label: "Audio",
+      fileType: mime || "audio/mpeg",
+      colorClass: "bg-indigo-50 text-indigo-700 border-indigo-200",
+      iconBg: "bg-indigo-50 text-indigo-700 border border-indigo-200"
     };
   }
   return {
@@ -402,24 +450,25 @@ const CourseInteractivePreviewModal = ({ isOpen, onClose, productData }) => {
         const isAudio = file.fileType?.includes("audio") || fileName.toLowerCase().endsWith(".mp3");
         const isWord = /\.(docx?|rtf)$/i.test(fileName) || String(file.fileType || "").includes("word") || file.badge === "WORD";
         const isPpt = /\.(pptx?)$/i.test(fileName) || String(file.fileType || "").includes("presentation") || file.badge === "PPT";
+        const canDownload = isFileDownloadAllowed(file);
 
         list.push({
           num: String(list.length + 1).padStart(2, "0"),
           title: fileName,
           duration: isVideo
-            ? "Lección en Video HD (Solo Web)"
+            ? `Lección en Video HD (${canDownload ? "Descargable" : "Solo Web"})`
             : isAudio
-              ? "Práctica de Listening Nativo (Solo Web)"
+              ? `Práctica de Listening Nativo (${canDownload ? "Descargable" : "Solo Web"})`
               : isWord
-                ? "Documento Word Editable (Descargable)"
+                ? `Documento Word Editable (${canDownload ? "Descargable" : "Solo Web"})`
                 : isPpt
-                  ? "Presentación Interactiva (Solo Web)"
-                  : "Guía PDF Digital de Estudio (Solo Web)",
+                  ? `Presentación Interactiva (${canDownload ? "Descargable" : "Solo Web"})`
+                  : `Guía PDF Digital de Estudio (${canDownload ? "Descargable" : "Solo Web"})`,
           content: `Material oficial del curso '${productData?.nombre}'. Incluye vocabulario práctico, expresiones esenciales y ejercicios guiados.`,
           tags: [
-            isVideo ? "Video HD" : isAudio ? "Audio Listening" : isWord ? "Word Descargable" : isPpt ? "PowerPoint" : "Documento PDF",
+            isVideo ? "Video HD" : isAudio ? "Audio Listening" : isWord ? "Word" : isPpt ? "PowerPoint" : "Documento PDF",
             "Material Oficial",
-            isWord ? "Descarga Permitida" : "Protegido Solo Web 🔒"
+            canDownload ? "Descarga Permitida" : "Protegido Solo Web 🔒"
           ]
         });
       });
@@ -879,7 +928,9 @@ const FormularioEditarModal = ({
   onClose,
   onSave,
   categorias,
-  onRefreshCategories
+  onRefreshCategories,
+  homeCategories = DEFAULT_HOME_CATEGORIES,
+  onOpenHomeCatManager
 }) => {
   const [step, setStep] = useState(initialTab);
   const [saving, setSaving] = useState(false);
@@ -911,7 +962,8 @@ const FormularioEditarModal = ({
         url: f.url || "",
         fileType: f.fileType || meta.fileType,
         badge: f.badge || meta.badge,
-        size: f.size || "Archivo cargado"
+        size: f.size || "Archivo cargado",
+        allowDownload: isFileDownloadAllowed(f)
       };
     });
   }, [producto]);
@@ -1093,7 +1145,7 @@ const FormularioEditarModal = ({
             });
           }
 
-          return {
+          return withDefaultFilePermissions({
             name: file.name,
             nombre: file.name,
             url,
@@ -1101,7 +1153,7 @@ const FormularioEditarModal = ({
             badge: meta.badge,
             size: sizeMB,
             _pdfBase64: pdfBase64
-          };
+          }, editado);
         })
       );
 
@@ -1286,7 +1338,7 @@ const FormularioEditarModal = ({
           ...prev,
           archivosInfoproducto: [
             ...(prev.archivosInfoproducto || []),
-            {
+            withDefaultFilePermissions({
               name: file.name,
               nombre: file.name,
               url,
@@ -1294,7 +1346,7 @@ const FormularioEditarModal = ({
               badge: "PDF",
               size: sizeMB,
               _pdfBase64: pdfBase64
-            }
+            }, prev)
           ]
         }));
       }
@@ -1571,28 +1623,43 @@ const FormularioEditarModal = ({
                 exit={{ opacity: 0, y: -8 }}
                 className="space-y-6"
               >
-                {/* Selector de Tipo de Material */}
+                {/* Selector de Tipo de Material / Categoría en el Inicio */}
                 <div className="bg-[#F6F5F0] rounded-2xl border border-[#D8D6CE] p-6 shadow-sm">
-                  <label className="text-xs font-medium uppercase tracking-wider text-neutral-500 block mb-3">
-                    Tipo de Material del Curso
-                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <label className="text-xs font-medium uppercase tracking-wider text-neutral-500">
+                      Categoría en el Inicio (Sección donde aparece este curso)
+                    </label>
+                    {onOpenHomeCatManager && (
+                      <button
+                        type="button"
+                        onClick={onOpenHomeCatManager}
+                        className="h-8 px-3 text-xs font-medium rounded-xl inline-flex items-center gap-1.5 bg-[#19191B] text-white hover:bg-neutral-800 transition-colors"
+                      >
+                        <FiLayers className="w-3.5 h-3.5" />
+                        <span>Crear / Gestionar Categorías del Inicio</span>
+                      </button>
+                    )}
+                  </div>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    {MATERIAL_TYPES.map((mat) => {
-                      const isSelected = editado.audience === mat.id;
+                    {(homeCategories.length > 0 ? homeCategories : DEFAULT_HOME_CATEGORIES)
+                      .filter((c) => c.isActive !== false || editado.audience === c.slug)
+                      .map((mat) => {
+                      const matSlug = mat.slug || mat.id;
+                      const isSelected = editado.audience === matSlug;
                       return (
                         <button
-                          key={mat.id}
+                          key={matSlug}
                           type="button"
-                          onClick={() => setEditado((prev) => ({ ...prev, audience: mat.id }))}
+                          onClick={() => setEditado((prev) => ({ ...prev, audience: matSlug }))}
                           className={`text-left p-4 rounded-2xl border transition-colors flex items-center gap-3.5 ${isSelected
-                              ? mat.activeCard
+                              ? "border-neutral-900 bg-[#FAF9F6] ring-2 ring-neutral-900/10"
                               : "border-[#ECECE6] bg-white hover:bg-[#FAF9F6]"
                             }`}
                         >
-                          <span className="text-2xl">{mat.emoji}</span>
+                          <span className="text-2xl">{mat.emoji || "📚"}</span>
                           <div className="min-w-0 flex-1">
-                            <div className="text-xs font-medium text-neutral-900">{mat.title}</div>
-                            <div className="text-xs text-neutral-500">{mat.badge}</div>
+                            <div className="text-xs font-medium text-neutral-900 truncate">{mat.title}</div>
+                            <div className="text-xs text-neutral-500 truncate">{mat.badge || "Sección del Inicio"}</div>
                           </div>
                           {isSelected && (
                             <div className="w-6 h-6 rounded-xl bg-[#19191B] text-white flex items-center justify-center shrink-0">
@@ -1937,7 +2004,7 @@ const FormularioEditarModal = ({
                         Archivos PowerPoint, PDF y Word
                       </h3>
                       <p className="text-xs text-neutral-500">
-                        Agrega o quita archivos descargables. También puedes usar cualquier PDF cargado para generar más ejercicios IA.
+                        Agrega o quita archivos y activa por separado si el estudiante puede ver, descargar o imprimir cada uno (puedes combinar varios).
                       </p>
                     </div>
                     <button
@@ -1953,74 +2020,127 @@ const FormularioEditarModal = ({
                       ref={courseFilesInputRef}
                       type="file"
                       multiple
-                      accept=".ppt,.pptx,.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                      accept=".ppt,.pptx,.pdf,.doc,.docx,.mp4,.mp3,.png,.jpg,.jpeg,.webp,image/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation"
                       onChange={handleUploadCourseFiles}
                       className="hidden"
                     />
                   </div>
 
+                  {(editado.archivosInfoproducto || []).length > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] text-neutral-500">
+                        Activa uno o varios interruptores por archivo para definir sus permisos exactos:
+                      </span>
+                      <FilePermissionsSummaryBar
+                        files={editado.archivosInfoproducto || []}
+                        course={editado}
+                      />
+                    </div>
+                  )}
+
                   {/* Lista de Archivos */}
                   {(editado.archivosInfoproducto || []).length > 0 ? (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                       {(editado.archivosInfoproducto || []).map((fileItem, idx) => {
                         const fileName = fileItem.name || fileItem.nombre || `Archivo_${idx + 1}`;
                         const meta = detectFileMetadata(fileName, fileItem.fileType || fileItem.tipo);
+                        const permBadge = getFilePermissionBadgeMeta(fileItem, editado);
+                        const safePreviewUrl = getSafeWebPreviewUrl(fileItem, API_URL) || fileItem.url;
                         return (
                           <div
                             key={idx}
-                            className="flex items-center justify-between gap-3 p-4 rounded-2xl border border-[#ECECE6] bg-[#FAF9F6] hover:bg-white transition-colors"
+                            className="flex flex-col justify-between gap-3.5 p-4 rounded-2xl border border-[#ECECE6] bg-[#FAF9F6] hover:bg-white transition-colors"
                           >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <div
-                                className={`w-10 h-10 rounded-xl ${meta.iconBg} flex items-center justify-center font-medium text-xs shrink-0`}
-                              >
-                                {fileItem.badge || meta.badge}
-                              </div>
-                              <div className="min-w-0">
-                                <div className="text-xs font-medium text-neutral-900 truncate" title={fileName}>
-                                  {fileName}
+                            <div className="flex items-start justify-between gap-3 min-w-0">
+                              <div className="flex items-start gap-3 min-w-0 flex-1">
+                                <div
+                                  className={`min-w-[3rem] h-11 px-2.5 rounded-xl ${meta.iconBg} flex items-center justify-center font-semibold text-[11px] tracking-wide shrink-0`}
+                                >
+                                  {meta.badge}
                                 </div>
-                                <div className="flex items-center gap-2 text-xs text-neutral-500">
-                                  <span>{meta.label}</span>
-                                  {fileItem.url && (
-                                    <a
-                                      href={fileItem.url}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="text-neutral-900 font-medium hover:underline"
+                                <div className="min-w-0 flex-1 space-y-1.5">
+                                  <div
+                                    className="text-[13px] font-semibold text-neutral-900 leading-snug break-words [overflow-wrap:anywhere]"
+                                    title={fileName}
+                                  >
+                                    {fileName}
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-neutral-500">
+                                    <span
+                                      className={`inline-flex items-center px-2 py-0.5 rounded-lg border text-[11px] font-medium ${meta.colorClass}`}
                                     >
-                                      Abrir archivo ↗
-                                    </a>
-                                  )}
+                                      {meta.label}
+                                    </span>
+                                    <span
+                                      className={`inline-flex items-center px-2 py-0.5 rounded-lg border text-[11px] font-medium ${permBadge.badgeClass}`}
+                                    >
+                                      {permBadge.label}
+                                    </span>
+                                    {fileItem.size && (
+                                      <span className="text-[11px] text-neutral-500">
+                                        {fileItem.size}
+                                      </span>
+                                    )}
+                                    {safePreviewUrl && (
+                                      <a
+                                        href={safePreviewUrl}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="inline-flex items-center gap-1 text-neutral-900 font-medium hover:underline"
+                                      >
+                                        Abrir archivo ↗
+                                      </a>
+                                    )}
+                                  </div>
                                 </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {(fileItem.badge === "PDF" || meta.badge === "PDF") && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      generateScenariosFromPdfPayload({
+                                        pdfBase64: fileItem._pdfBase64,
+                                        pdfUrl: fileItem.url,
+                                        fileName
+                                      })
+                                    }
+                                    disabled={generatingFromPdf}
+                                    className="h-8 px-2.5 rounded-xl bg-white border border-[#E2E2DC] hover:bg-[#19191B] text-neutral-700 hover:text-white text-[11px] font-medium transition-colors inline-flex items-center gap-1 whitespace-nowrap"
+                                  >
+                                    <FiCpu className="w-3.5 h-3.5" /> + IA
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveCourseFile(idx)}
+                                  className="h-8 w-8 rounded-xl inline-flex items-center justify-center text-neutral-500 hover:text-red-700 hover:bg-red-50 transition-colors shrink-0"
+                                  title="Eliminar archivo"
+                                >
+                                  <FiTrash2 className="w-4 h-4" />
+                                </button>
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-2 shrink-0">
-                              {(fileItem.badge === "PDF" || meta.badge === "PDF") && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    generateScenariosFromPdfPayload({
-                                      pdfBase64: fileItem._pdfBase64,
-                                      pdfUrl: fileItem.url,
-                                      fileName
-                                    })
-                                  }
-                                  disabled={generatingFromPdf}
-                                  className="h-9 px-3 rounded-xl bg-white border border-[#E2E2DC] hover:bg-[#19191B] text-neutral-700 hover:text-white text-xs font-medium transition-colors inline-flex items-center gap-1.5"
-                                >
-                                  <FiCpu className="w-4 h-4" /> + Ejercicios IA
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveCourseFile(idx)}
-                                className="h-8 w-8 rounded-xl inline-flex items-center justify-center text-neutral-500 hover:text-red-700 hover:bg-red-50 transition-colors"
-                                title="Eliminar archivo"
-                              >
-                                <FiTrash2 className="w-4 h-4" />
-                              </button>
+                            <div className="pt-3 border-t border-[#ECECE6] space-y-2">
+                              <span className="text-[10px] font-semibold uppercase tracking-wider text-neutral-500 block">
+                                Permisos del archivo (puedes seleccionar varios)
+                              </span>
+                              <FilePermissionSwitches
+                                file={fileItem}
+                                course={editado}
+                                onToggle={(action) =>
+                                  setEditado((prev) => ({
+                                    ...prev,
+                                    archivosInfoproducto: (prev.archivosInfoproducto || []).map((item, i) =>
+                                      i === idx
+                                        ? buildUpdatedFilePermissions(item, action, prev)
+                                        : item
+                                    )
+                                  }))
+                                }
+                              />
                             </div>
                           </div>
                         );
@@ -2587,6 +2707,9 @@ const FormularioEditarModal = ({
 const InventarioProductos = () => {
   const [productos, setProductos] = useState([]);
   const [categorias, setCategorias] = useState([]);
+  const [homeCategories, setHomeCategories] = useState(DEFAULT_HOME_CATEGORIES);
+  const [showHomeCatModal, setShowHomeCatModal] = useState(false);
+  const [updatingAudienceId, setUpdatingAudienceId] = useState(null);
   const [busqueda, setBusqueda] = useState("");
   const [audienceFilter, setAudienceFilter] = useState("todos");
   const [categoryFilter, setCategoryFilter] = useState("todas");
@@ -2600,6 +2723,85 @@ const InventarioProductos = () => {
   const [previewProduct, setPreviewProduct] = useState(null);
   const [purchasedPreviewProduct, setPurchasedPreviewProduct] = useState(null);
   const [editModalState, setEditModalState] = useState({ product: null, initialTab: 1 });
+  const [expandedPermsCourseIds, setExpandedPermsCourseIds] = useState({});
+  const [savingPermsCourseIds, setSavingPermsCourseIds] = useState({});
+  const [savedPermsCourseIds, setSavedPermsCourseIds] = useState({});
+  const latestProductsRef = useRef([]);
+  const permsSaveQueueRef = useRef({});
+
+  useEffect(() => {
+    latestProductsRef.current = productos;
+  }, [productos]);
+
+  const toggleCoursePermsPanel = (courseId) => {
+    setExpandedPermsCourseIds((prev) => ({
+      ...prev,
+      [courseId]: !prev[courseId]
+    }));
+  };
+
+  const handleInlineFilePermissionToggle = (courseId, fileIdx, action) => {
+    const currentCourse = latestProductsRef.current.find((p) => p.id === courseId);
+    if (!currentCourse) return;
+
+    const currentFiles = Array.isArray(currentCourse.archivosInfoproducto)
+      ? currentCourse.archivosInfoproducto
+      : [];
+    if (fileIdx < 0 || fileIdx >= currentFiles.length) return;
+
+    const updatedFiles = currentFiles.map((item, idx) =>
+      idx === fileIdx ? buildUpdatedFilePermissions(item, action, currentCourse) : item
+    );
+
+    const updatedCourse = {
+      ...currentCourse,
+      archivosInfoproducto: updatedFiles
+    };
+
+    latestProductsRef.current = latestProductsRef.current.map((p) =>
+      p.id === courseId ? updatedCourse : p
+    );
+    setProductos(latestProductsRef.current);
+
+    setSavingPermsCourseIds((prev) => ({ ...prev, [courseId]: true }));
+    setSavedPermsCourseIds((prev) => ({ ...prev, [courseId]: false }));
+
+    const cleanFiles = updatedFiles.map(({ _pdfBase64, ...rest }) => rest);
+    const payload = {
+      ...updatedCourse,
+      archivosInfoproducto: cleanFiles
+    };
+
+    const previousTask = permsSaveQueueRef.current[courseId] || Promise.resolve();
+    const nextTask = previousTask
+      .catch(() => {})
+      .then(async () => {
+        await axios.put(`${API_URL}/products/${courseId}`, payload);
+      });
+    permsSaveQueueRef.current[courseId] = nextTask;
+
+    nextTask
+      .then(() => {
+        if (permsSaveQueueRef.current[courseId] === nextTask) {
+          setSavingPermsCourseIds((prev) => ({ ...prev, [courseId]: false }));
+          setSavedPermsCourseIds((prev) => ({ ...prev, [courseId]: true }));
+          setTimeout(() => {
+            setSavedPermsCourseIds((prev) => ({ ...prev, [courseId]: false }));
+          }, 2200);
+        }
+      })
+      .catch((err) => {
+        if (permsSaveQueueRef.current[courseId] === nextTask) {
+          setSavingPermsCourseIds((prev) => ({ ...prev, [courseId]: false }));
+          Swal.fire({
+            title: "Error al guardar permiso",
+            text: err.response?.data?.message || "No se pudo actualizar el permiso del archivo.",
+            icon: "error",
+            confirmButtonColor: "#19191B"
+          });
+        }
+      });
+  };
 
   const obtenerProductos = async () => {
     try {
@@ -2639,10 +2841,53 @@ const InventarioProductos = () => {
     }
   };
 
+  const obtenerHomeCategories = async () => {
+    try {
+      const res = await axios.get(`${API_URL}/api/home-categories?includeInactive=true`);
+      if (Array.isArray(res.data) && res.data.length > 0) {
+        setHomeCategories(res.data);
+      }
+    } catch (err) {
+      console.warn("Error al cargar categorías del inicio:", err);
+    }
+  };
+
   useEffect(() => {
     obtenerProductos();
     obtenerCategorias();
+    obtenerHomeCategories();
   }, []);
+
+  const handleQuickAssignHomeCategory = async (producto, nextSlug) => {
+    if (!nextSlug || producto.audience === nextSlug) return;
+    setUpdatingAudienceId(producto.id);
+    try {
+      await axios.put(`${API_URL}/products/${producto.id}`, {
+        audience: nextSlug
+      });
+      setProductos((prev) =>
+        prev.map((p) => (p.id === producto.id ? { ...p, audience: nextSlug } : p))
+      );
+      const targetCat = homeCategories.find((c) => c.slug === nextSlug);
+      Swal.fire({
+        toast: true,
+        position: "top-end",
+        icon: "success",
+        title: `Movido a "${targetCat?.title || nextSlug}" en el Inicio`,
+        showConfirmButton: false,
+        timer: 2000
+      });
+    } catch (err) {
+      Swal.fire({
+        title: "Error",
+        text: err.response?.data?.message || "No se pudo asignar la categoría del inicio.",
+        icon: "error",
+        confirmButtonColor: "#19191B"
+      });
+    } finally {
+      setUpdatingAudienceId(null);
+    }
+  };
 
   const handleGuardarEdicion = async (datosActualizados) => {
     try {
@@ -2829,7 +3074,8 @@ const InventarioProductos = () => {
               url: uploadedUrl,
               fileType: "application/pdf",
               badge: "PDF",
-              size: (file.size / (1024 * 1024)).toFixed(2) + " MB"
+              size: (file.size / (1024 * 1024)).toFixed(2) + " MB",
+              allowDownload: false
             }
           ];
         } catch (uploadErr) {
@@ -2890,13 +3136,16 @@ const InventarioProductos = () => {
   };
 
   const audienceCounts = useMemo(() => {
-    const counts = { todos: productos.length, estudiantes: 0, docentes: 0, lectura: 0 };
+    const counts = { todos: productos.length };
+    homeCategories.forEach((c) => {
+      counts[c.slug] = 0;
+    });
     productos.forEach((p) => {
-      const aud = p.audience || "estudiantes";
-      if (counts[aud] !== undefined) counts[aud] += 1;
+      const slug = resolveCourseHomeCategorySlug(p, homeCategories);
+      counts[slug] = (counts[slug] || 0) + 1;
     });
     return counts;
-  }, [productos]);
+  }, [productos, homeCategories]);
 
   const availableCategories = useMemo(() => {
     const set = new Set(
@@ -2915,8 +3164,8 @@ const InventarioProductos = () => {
       .filter((t) => t.trim() !== "");
 
     const filtered = productos.filter((p) => {
-      const aud = p.audience || "estudiantes";
-      if (audienceFilter !== "todos" && aud !== audienceFilter) return false;
+      const resolvedSlug = resolveCourseHomeCategorySlug(p, homeCategories);
+      if (audienceFilter !== "todos" && resolvedSlug !== audienceFilter) return false;
       if (categoryFilter !== "todas" && (p.categoria || "") !== categoryFilter) return false;
       if (levelFilter !== "todos") {
         const sub = (p.subcategoria || "").toLowerCase();
@@ -2930,19 +3179,24 @@ const InventarioProductos = () => {
         if (contentFilter === "sin_archivos" && hasFiles) return false;
       }
       if (terms.length === 0) return true;
-      const text = [p.nombre, p.marca, p.categoria, p.subcategoria, p.audience]
+      const text = [p.nombre, p.marca, p.categoria, p.subcategoria, p.audience, resolvedSlug]
         .join(" ")
         .toLowerCase();
       return terms.every((t) => text.includes(t));
     });
 
-    const AUDIENCE_ORDER = { estudiantes: 0, docentes: 1, lectura: 2 };
+    const AUDIENCE_ORDER = {};
+    homeCategories.forEach((c, idx) => {
+      AUDIENCE_ORDER[c.slug] = idx;
+    });
     const getPrice = (p) => Number(p.variantes?.[0]?.precioAlPublico ?? p.precioVenta ?? 0);
 
     return [...filtered].sort((a, b) => {
       if (sortBy === "audience") {
-        const orderA = AUDIENCE_ORDER[a.audience || "estudiantes"] ?? 99;
-        const orderB = AUDIENCE_ORDER[b.audience || "estudiantes"] ?? 99;
+        const slugA = resolveCourseHomeCategorySlug(a, homeCategories);
+        const slugB = resolveCourseHomeCategorySlug(b, homeCategories);
+        const orderA = AUDIENCE_ORDER[slugA] ?? 99;
+        const orderB = AUDIENCE_ORDER[slugB] ?? 99;
         if (orderA !== orderB) return orderA - orderB;
         return (a.nombre || "").localeCompare(b.nombre || "");
       }
@@ -2952,7 +3206,7 @@ const InventarioProductos = () => {
       if (sortBy === "recent") return Number(b.id || 0) - Number(a.id || 0);
       return 0;
     });
-  }, [productos, busqueda, audienceFilter, categoryFilter, levelFilter, contentFilter, sortBy]);
+  }, [productos, homeCategories, busqueda, audienceFilter, categoryFilter, levelFilter, contentFilter, sortBy]);
 
   const hasActiveFilters =
     audienceFilter !== "todos" ||
@@ -2973,18 +3227,19 @@ const InventarioProductos = () => {
 
   const groupedByAudience = useMemo(() => {
     if (audienceFilter !== "todos" || sortBy !== "audience") return null;
-    const groups = [
-      { id: "estudiantes", title: "Para Estudiantes", emoji: "🎓", items: [] },
-      { id: "docentes", title: "Para Docentes", emoji: "👩‍🏫", items: [] },
-      { id: "lectura", title: "Material de Lectura", emoji: "📖", items: [] }
-    ];
+    const groups = homeCategories.map((c) => ({
+      id: c.slug,
+      title: c.title,
+      emoji: c.emoji || "📚",
+      items: []
+    }));
     productosFiltrados.forEach((p) => {
-      const aud = p.audience || "estudiantes";
-      const target = groups.find((g) => g.id === aud) || groups[0];
-      target.items.push(p);
+      const slug = resolveCourseHomeCategorySlug(p, homeCategories);
+      const target = groups.find((g) => g.id === slug) || groups[0];
+      if (target) target.items.push(p);
     });
     return groups.filter((g) => g.items.length > 0);
-  }, [productosFiltrados, audienceFilter, sortBy]);
+  }, [productosFiltrados, homeCategories, audienceFilter, sortBy]);
 
   if (loading) {
     return (
@@ -3007,9 +3262,17 @@ const InventarioProductos = () => {
               Inventario de Cursos Cargados ({productosFiltrados.length})
             </h1>
             <p className="text-xs text-neutral-500 mt-1">
-              Modifica datos generales, archivos PowerPoint/PDF/Word o edita directamente las preguntas interactivas de cada curso.
+              Modifica datos generales, asigna cursos a secciones del Inicio o edita directamente las preguntas interactivas.
             </p>
           </div>
+          <button
+            type="button"
+            onClick={() => setShowHomeCatModal(true)}
+            className="h-10 px-4 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-[#19191B] hover:bg-neutral-800 text-white transition-colors self-start sm:self-auto shrink-0"
+          >
+            <FiLayers className="w-4 h-4" />
+            <span>Crear / Gestionar Categorías del Inicio</span>
+          </button>
         </div>
 
         {/* ── BARRA DE HERRAMIENTAS (FILTROS Y BÚSQUEDA) ── */}
@@ -3018,9 +3281,12 @@ const InventarioProductos = () => {
             <div className="flex flex-wrap items-center gap-2">
               {[
                 { id: "todos", label: "Todos", emoji: "📚", count: audienceCounts.todos },
-                { id: "estudiantes", label: "Para Estudiantes", emoji: "🎓", count: audienceCounts.estudiantes },
-                { id: "docentes", label: "Para Docentes", emoji: "👩‍🏫", count: audienceCounts.docentes },
-                { id: "lectura", label: "Material de Lectura", emoji: "📖", count: audienceCounts.lectura }
+                ...homeCategories.map((c) => ({
+                  id: c.slug,
+                  label: c.title,
+                  emoji: c.emoji || "📚",
+                  count: audienceCounts[c.slug] || 0
+                }))
               ].map((f) => {
                 const active = audienceFilter === f.id;
                 return (
@@ -3133,11 +3399,15 @@ const InventarioProductos = () => {
           const renderCourseCard = (producto) => {
             const precioPublico =
               producto.variantes?.[0]?.precioAlPublico ?? producto.precioVenta ?? 0;
-            const matInfo =
-              MATERIAL_TYPES.find((m) => m.id === producto.audience) || MATERIAL_TYPES[1];
-            const filesCount = Array.isArray(producto.archivosInfoproducto)
-              ? producto.archivosInfoproducto.length
-              : 0;
+            const matInfo = findHomeCategoryByCourse(producto, homeCategories);
+            const currentHomeSlug = resolveCourseHomeCategorySlug(producto, homeCategories);
+            const courseFiles = Array.isArray(producto.archivosInfoproducto)
+              ? producto.archivosInfoproducto
+              : [];
+            const filesCount = courseFiles.length;
+            const isPermsExpanded = Boolean(expandedPermsCourseIds[producto.id]);
+            const isSavingPerms = Boolean(savingPermsCourseIds[producto.id]);
+            const isSavedPerms = Boolean(savedPermsCourseIds[producto.id]);
             const scenariosList = normalizeCourseScenarios(producto.speakingActivities);
             const questionsCount = scenariosList.reduce(
               (acc, sc) => acc + (sc.questions?.length || 0),
@@ -3168,9 +3438,9 @@ const InventarioProductos = () => {
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-xl text-xs font-medium border whitespace-nowrap ${matInfo.pillClass}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-xl text-xs font-medium border whitespace-nowrap bg-[#F3F2EE] text-neutral-700 border-[#ECECE6]"
                         >
-                          {matInfo.emoji} {matInfo.title}
+                          {matInfo.emoji || "📚"} {matInfo.title}
                         </span>
                         {producto.categoria && (
                           <span className="text-xs font-medium text-neutral-700 bg-[#F3F2EE] border border-[#ECECE6] px-2.5 py-0.5 rounded-xl whitespace-nowrap">
@@ -3231,6 +3501,24 @@ const InventarioProductos = () => {
                 {/* Fila Inferior: Vistas Previas y Acciones de Edición / IA */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#ECECE6]">
                   <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex items-center gap-1.5 bg-[#FAF9F6] border border-[#E2E2DC] rounded-xl px-2.5 h-9">
+                      <span className="text-[11px] font-medium text-neutral-500 whitespace-nowrap">
+                        En Inicio:
+                      </span>
+                      <select
+                        value={currentHomeSlug}
+                        disabled={updatingAudienceId === producto.id}
+                        onChange={(e) => handleQuickAssignHomeCategory(producto, e.target.value)}
+                        className="text-xs font-medium text-neutral-800 bg-transparent focus:outline-none cursor-pointer disabled:opacity-50"
+                        title="Asignar en qué sección del Inicio aparece este curso"
+                      >
+                        {homeCategories.map((hc) => (
+                          <option key={hc.slug} value={hc.slug}>
+                            {hc.emoji || "📚"} {hc.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                     <button
                       type="button"
                       onClick={() => setPreviewProduct(producto)}
@@ -3281,6 +3569,20 @@ const InventarioProductos = () => {
 
                     <button
                       type="button"
+                      onClick={() => toggleCoursePermsPanel(producto.id)}
+                      disabled={filesCount === 0}
+                      className={`h-9 px-3.5 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 border transition-colors whitespace-nowrap disabled:opacity-45 ${
+                        isPermsExpanded
+                          ? "bg-[#19191B] text-white border-[#19191B]"
+                          : "bg-white border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6]"
+                      }`}
+                      title="Configurar qué archivos se pueden ver, descargar o imprimir"
+                    >
+                      <FiSliders className="w-3.5 h-3.5" /> Permisos ({filesCount})
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => setEditModalState({ product: producto, initialTab: 1 })}
                       className="h-9 px-3.5 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-[#19191B] hover:bg-neutral-800 text-white transition-colors whitespace-nowrap"
                     >
@@ -3288,6 +3590,110 @@ const InventarioProductos = () => {
                     </button>
                   </div>
                 </div>
+
+                {/* Panel Inline de Permisos Individuales por Archivo */}
+                {isPermsExpanded && filesCount > 0 && (
+                  <div className="rounded-2xl border border-[#ECECE6] bg-[#FAF9F6] p-4 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-[#ECECE6]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-600">
+                          Permisos individuales ({filesCount})
+                        </span>
+                        <FilePermissionsSummaryBar files={courseFiles} course={producto} />
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {isSavingPerms && (
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-neutral-600 bg-white px-2.5 py-1 rounded-lg border border-[#E2E2DC]">
+                            <FiRefreshCcw className="w-3 h-3 animate-spin" />
+                            Guardando...
+                          </span>
+                        )}
+                        {!isSavingPerms && isSavedPerms && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
+                            <FiCheckCircle className="w-3 h-3" />
+                            Guardado
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setEditModalState({ product: producto, initialTab: 2 })}
+                          className="h-7 px-2.5 text-[11px] font-medium rounded-lg bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#F3F2EE] transition-colors"
+                        >
+                          Gestionar archivos
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {courseFiles.map((archivo, fileIdx) => {
+                        const fileName = archivo.name || archivo.nombre || `Archivo_${fileIdx + 1}`;
+                        const meta = detectFileMetadata(fileName, archivo.fileType || archivo.tipo);
+                        const permBadge = getFilePermissionBadgeMeta(archivo, producto);
+                        const safePreviewUrl = getSafeWebPreviewUrl(archivo, API_URL) || archivo.url;
+                        return (
+                          <div
+                            key={`${producto.id}-file-${fileIdx}`}
+                            className="bg-white rounded-xl border border-[#ECECE6] p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                          >
+                            <div className="flex items-start gap-3 min-w-0 flex-1">
+                              <div
+                                className={`min-w-[2.75rem] h-9 px-2 rounded-lg ${meta.iconBg} flex items-center justify-center font-semibold text-[10px] tracking-wide shrink-0`}
+                              >
+                                {meta.badge}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p
+                                  className="text-xs font-semibold text-neutral-900 leading-snug break-words [overflow-wrap:anywhere]"
+                                  title={fileName}
+                                >
+                                  {fileName}
+                                </p>
+                                <div className="flex items-center gap-2 mt-1 flex-wrap">
+                                  <span
+                                    className={`text-[10px] font-medium px-2 py-0.5 rounded-md border ${meta.colorClass}`}
+                                  >
+                                    {meta.label}
+                                  </span>
+                                  <span
+                                    className={`text-[10px] font-medium px-2 py-0.5 rounded-md border ${permBadge.badgeClass}`}
+                                  >
+                                    {permBadge.label}
+                                  </span>
+                                  {archivo.size && (
+                                    <span className="text-[10px] text-neutral-500">
+                                      {archivo.size}
+                                    </span>
+                                  )}
+                                  {safePreviewUrl && (
+                                    <a
+                                      href={safePreviewUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="text-[10px] font-medium text-neutral-800 hover:underline"
+                                    >
+                                      Abrir archivo ↗
+                                    </a>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="shrink-0">
+                              <FilePermissionSwitches
+                                compact
+                                file={archivo}
+                                course={producto}
+                                onToggle={(action) =>
+                                  handleInlineFilePermissionToggle(producto.id, fileIdx, action)
+                                }
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             );
           };
@@ -3345,11 +3751,24 @@ const InventarioProductos = () => {
             initialTab={editModalState.initialTab}
             categorias={categorias}
             onRefreshCategories={obtenerCategorias}
+            homeCategories={homeCategories}
+            onOpenHomeCatManager={() => setShowHomeCatModal(true)}
             onClose={() => setEditModalState({ product: null, initialTab: 1 })}
             onSave={handleGuardarEdicion}
           />
         )}
       </AnimatePresence>
+
+      <HomeCategoryManagerModal
+        isOpen={showHomeCatModal}
+        onClose={() => setShowHomeCatModal(false)}
+        homeCategories={homeCategories}
+        courseCountsBySlug={audienceCounts}
+        onSaved={async () => {
+          await obtenerHomeCategories();
+          await obtenerProductos();
+        }}
+      />
 
       <CourseInteractivePreviewModal
         isOpen={Boolean(previewProduct)}

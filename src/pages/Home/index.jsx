@@ -7,6 +7,10 @@ import { useTypewriter } from "../../hooks/useTypewriter.js";
 import CmsContext, { buildStableImageKey, parseImageConfig } from "../../store/CmsContext.jsx";
 import { jsPDF } from "jspdf";
 import Swal from "sweetalert2";
+import {
+  DEFAULT_HOME_CATEGORIES,
+  resolveCourseHomeCategorySlug
+} from "../../utils/homeCategoryUtils.js";
 
 const HERO_IMG_ALT = "Estudiante practicando inglés conversacional con tablet";
 const HERO_LEGACY_KEY_SEED =
@@ -404,6 +408,7 @@ const CATEGORY_PILLS = [
 
 const HOME = () => {
   const [courses, setCourses] = useState([]);
+  const [homeCategories, setHomeCategories] = useState(DEFAULT_HOME_CATEGORIES);
   const [loading, setLoading] = useState(true);
   const [downloadingCatalog, setDownloadingCatalog] = useState(false);
   const [selectedAudience, setSelectedAudience] = useState("all");
@@ -480,22 +485,35 @@ const HOME = () => {
   }, []);
 
   useEffect(() => {
-    const fetchCourses = async () => {
+    const fetchHomeData = async () => {
       try {
-        const response = await fetch(`${API_URL}/products`);
-        const data = await response.json();
-        if (Array.isArray(data)) {
-          const valid = data.filter((p) => p.nombre && !p.nombre.toLowerCase().includes("impresora"));
-          const infoproductos = valid.filter((p) => p.esInfoproducto);
-          setCourses(infoproductos.length > 0 ? infoproductos : valid);
+        const [prodRes, catRes] = await Promise.allSettled([
+          fetch(`${API_URL}/products`),
+          fetch(`${API_URL}/api/home-categories`)
+        ]);
+
+        if (prodRes.status === "fulfilled" && prodRes.value.ok) {
+          const data = await prodRes.value.json();
+          if (Array.isArray(data)) {
+            const valid = data.filter((p) => p.nombre && !p.nombre.toLowerCase().includes("impresora"));
+            const infoproductos = valid.filter((p) => p.esInfoproducto);
+            setCourses(infoproductos.length > 0 ? infoproductos : valid);
+          }
+        }
+
+        if (catRes.status === "fulfilled" && catRes.value.ok) {
+          const cats = await catRes.value.json();
+          if (Array.isArray(cats) && cats.length > 0) {
+            setHomeCategories(cats);
+          }
         }
       } catch (error) {
-        console.error("Error al obtener cursos:", error);
+        console.error("Error al obtener datos del inicio:", error);
       } finally {
         setLoading(false);
       }
     };
-    fetchCourses();
+    fetchHomeData();
   }, []);
 
   const handleDownloadCatalogPdf = async () => {
@@ -760,74 +778,100 @@ const HOME = () => {
     };
   };
 
-  const { studentPacksToDisplay, teacherPacksToDisplay, readingPacksToDisplay } = useMemo(() => {
-    if (!courses || courses.length === 0) {
-      return {
-        studentPacksToDisplay: STUDENT_PACKS,
-        teacherPacksToDisplay: TEACHER_PACKS,
-        readingPacksToDisplay: READING_PACKS
-      };
+  const homeSections = useMemo(() => {
+    const categoriesList =
+      Array.isArray(homeCategories) && homeCategories.length > 0
+        ? homeCategories.filter((c) => c.isActive !== false)
+        : DEFAULT_HOME_CATEGORIES;
+
+    const getFallbackForSlug = (slug) => {
+      if (slug === "docentes") return TEACHER_PACKS;
+      if (slug === "lectura") return READING_PACKS;
+      if (slug === "estudiantes") return STUDENT_PACKS;
+      return [];
+    };
+
+    const getSectionDomId = (slug) => {
+      if (slug === "estudiantes") return "para-estudiantes";
+      if (slug === "docentes") return "para-docentes";
+      if (slug === "lectura") return "reading-for-pleasure";
+      return `home-cat-${slug}`;
+    };
+
+    const grouped = new Map();
+    categoriesList.forEach((c) => grouped.set(c.slug, []));
+
+    if (courses && courses.length > 0) {
+      courses.forEach((c) => {
+        const slug = resolveCourseHomeCategorySlug(c, categoriesList);
+        if (!grouped.has(slug)) grouped.set(slug, []);
+        grouped.get(slug).push(c);
+      });
     }
 
-    const readingList = [];
-    const teacherList = [];
-    const studentList = [];
+    return categoriesList
+      .map((cat) => {
+        const rawCourses = grouped.get(cat.slug) || [];
+        const style = cat.layoutStyle || "student";
+        let items = [];
 
-    courses.forEach((c) => {
-      const catLower = (c.categoria || "").toLowerCase();
-      const audLower = (c.audience || "").toLowerCase();
-      const nameLower = (c.nombre || "").toLowerCase();
-      const descLower = (c.descripcion || "").toLowerCase();
-      const combined = `${catLower} ${audLower} ${nameLower} ${descLower}`;
+        if (rawCourses.length > 0) {
+          items = rawCourses.map((c, idx) =>
+            style === "teacher"
+              ? mapCourseToTeacherPack(c, idx)
+              : style === "reading"
+              ? mapCourseToReadingPack(c, idx)
+              : mapCourseToStudentPack(c, idx)
+          );
+        } else if (cat.isDefault || ["estudiantes", "docentes", "lectura"].includes(cat.slug)) {
+          items = getFallbackForSlug(cat.slug);
+        }
 
-      // 1. Reading for Pleasure (categoría o audiencia de lectura)
-      if (
-        audLower === "lectura" ||
-        catLower.includes("reading") ||
-        catLower.includes("lectura") ||
-        combined.includes("reading for pleasure") ||
-        nameLower.includes("reading") ||
-        nameLower.includes("audiobook") ||
-        nameLower.includes("historia")
-      ) {
-        readingList.push(c);
-        return;
-      }
+        if (items.length === 0) return null;
 
-      // 2. Para Docentes (audiencia docentes o categoría docente/profesional)
-      if (
-        audLower === "docentes" ||
-        audLower === "teachers" ||
-        audLower === "profesionales" ||
-        catLower.includes("docente") ||
-        catLower.includes("profesor") ||
-        catLower.includes("especialización docente") ||
-        nameLower.includes("docente") ||
-        nameLower.includes("teaching") ||
-        nameLower.includes("negocios") ||
-        nameLower.includes("corporate") ||
-        nameLower.includes("entrevistas")
-      ) {
-        teacherList.push(c);
-        return;
-      }
+        const defaultCtaLink =
+          cat.slug === "lectura"
+            ? "/mis-cursos"
+            : cat.slug === "estudiantes"
+            ? "/products?audience=students"
+            : cat.slug === "docentes"
+            ? "/products?audience=teachers"
+            : `/products?audience=${encodeURIComponent(cat.slug)}`;
 
-      // 3. Para Estudiantes (por defecto o explícito)
-      studentList.push(c);
-    });
+        const countSuffix =
+          cat.slug === "lectura"
+            ? `(${items.length} libros)`
+            : cat.slug === "docentes"
+            ? `(${items.length})`
+            : `(${items.length} packs)`;
 
-    return {
-      studentPacksToDisplay: studentList.length > 0
-        ? studentList.map(mapCourseToStudentPack)
-        : STUDENT_PACKS,
-      teacherPacksToDisplay: teacherList.length > 0
-        ? teacherList.map(mapCourseToTeacherPack)
-        : TEACHER_PACKS,
-      readingPacksToDisplay: readingList.length > 0
-        ? readingList.map(mapCourseToReadingPack)
-        : READING_PACKS
-    };
-  }, [courses]);
+        return {
+          ...cat,
+          layoutStyle: style,
+          sectionId: getSectionDomId(cat.slug),
+          ctaText: `${cat.ctaLabel || "Ver todos"} ${countSuffix}`,
+          ctaHref: cat.ctaLink || defaultCtaLink,
+          items
+        };
+      })
+      .filter(Boolean);
+  }, [courses, homeCategories]);
+
+  const categoryPills = useMemo(() => {
+    return [
+      { key: "all", label: "Todos los Destacados", targetId: null },
+      ...homeSections.map((sec) => ({
+        key: sec.slug,
+        label: sec.pillLabel || sec.title,
+        targetId: sec.sectionId
+      }))
+    ];
+  }, [homeSections]);
+
+  const visibleHomeSections = useMemo(() => {
+    if (activeCategoryTab === "all") return homeSections;
+    return homeSections.filter((s) => s.slug === activeCategoryTab);
+  }, [homeSections, activeCategoryTab]);
 
   const determineAudience = (c) => {
     if (c.audience) {
@@ -1133,7 +1177,7 @@ const HOME = () => {
 
             {/* Category Filter Pills Navigation */}
             <div className="flex items-center justify-start sm:justify-center gap-2 overflow-x-auto -mx-4 px-4 py-3 sm:mx-0 sm:px-0 sm:pb-0 sm:pt-2 scrollbar-none snap-x snap-mandatory sm:snap-none sm:flex-wrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              {CATEGORY_PILLS.map((pill) => {
+              {categoryPills.map((pill) => {
                 const isActive = activeCategoryTab === pill.key;
                 return (
                   <button
@@ -1162,407 +1206,356 @@ const HOME = () => {
 
           {/* CONTENT SECTIONS WRAPPER */}
           <div className="w-full px-2 sm:px-4 lg:px-6 space-y-8 sm:space-y-12 pb-6 relative z-10 text-white">
-            {/* ========================================== */}
-            {/* BLOQUE 1: PARA ESTUDIANTES */}
-            {/* ========================================== */}
-            {(activeCategoryTab === "all" || activeCategoryTab === "estudiantes" || activeCategoryTab === "examenes") && (
-              <section
-                className="bg-[#151023] border border-white/10 rounded-2xl md:rounded-[2.5rem] p-4 sm:p-6 md:p-8 shadow-2xl relative overflow-hidden text-white"
-                id="para-estudiantes"
-              >
-                <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
-                  <div className="w-[460px] h-[360px] rounded-full bg-white/20 blur-[110px] absolute -right-20 -bottom-20 blob-wander-a"></div>
-                  <div className="w-[360px] h-[320px] rounded-full bg-white/15 blur-[100px] absolute left-10 -top-10 blob-wander-b"></div>
-                  <div className="w-[420px] h-[340px] rounded-full bg-white/20 blur-[120px] absolute -left-16 -bottom-24 blob-wander-c"></div>
-                  <div className="w-[320px] h-[280px] rounded-full bg-white/10 blur-[90px] absolute right-1/3 -top-16 blob-wander-d"></div>
-                  <div className="absolute bottom-0 inset-x-0 h-24 bg-gradient-to-t from-white/25 via-white/10 to-transparent pointer-events-none"></div>
-                </div>
+            {visibleHomeSections.map((sec, secIdx) => {
+              const cols =
+                sec.layoutStyle === "teacher"
+                  ? teacherCols
+                  : sec.layoutStyle === "reading"
+                  ? readingCols
+                  : studentCols;
 
-                {/* Top bar with avatar & description */}
-                <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4 pb-4 sm:pb-6 border-b border-white/10 bg-[#100c1c] -mx-4 -mt-4 px-4 pt-4 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6 md:-mx-8 md:-mt-8 md:px-8 md:pt-8">
-                  <div className="flex items-center gap-4">
-                    <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white/15 backdrop-blur-sm flex items-center justify-center text-white shrink-0 border border-white/20">
-                      <span className="material-symbols-outlined text-[32px]">school</span>
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-2xl md:text-3xl text-white font-extrabold tracking-tight">
-                          Para estudiantes
-                        </h3>
-                        <span className="hidden sm:inline-flex px-3 py-0.5 rounded-full text-[11px] font-semibold bg-white/10 text-bloom-200 backdrop-blur-sm border border-white/15">
-                          Nivel A1-C2
-                        </span>
-                      </div>
-                      <p className="text-sm sm:text-sm text-bloom-100/90 mt-0.5">
-                        Recursos prácticos, interactivos y motivadores con tutor IA para aprender y mejorar tu fluidez a tu ritmo.
-                      </p>
-                    </div>
-                  </div>
-                  <Link
-                    to="/products"
-                    className="inline-flex items-center gap-1.5 text-sm sm:text-xs font-bold text-white hover:text-bloom-200 transition-colors shrink-0 self-start md:self-auto"
+              return (
+                <React.Fragment key={sec.slug}>
+                  <section
+                    className="bg-[#151023] border border-white/10 rounded-2xl md:rounded-[2.5rem] p-4 sm:p-6 md:p-8 shadow-2xl relative overflow-hidden text-white"
+                    id={sec.sectionId}
                   >
-                    <span>Ver todos ({studentPacksToDisplay.length} packs)</span>
-                    <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
-                  </Link>
-                </div>
+                    <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
+                      <div className="w-[460px] h-[360px] rounded-full bg-white/20 blur-[110px] absolute -right-20 -bottom-20 blob-wander-a"></div>
+                      <div className="w-[360px] h-[320px] rounded-full bg-white/15 blur-[100px] absolute left-10 -top-10 blob-wander-b"></div>
+                      <div className="w-[420px] h-[340px] rounded-full bg-white/20 blur-[120px] absolute -left-16 -bottom-24 blob-wander-c"></div>
+                      <div className="w-[320px] h-[280px] rounded-full bg-white/10 blur-[90px] absolute right-1/3 -top-16 blob-wander-d"></div>
+                      <div className="absolute bottom-0 inset-x-0 h-24 bg-gradient-to-t from-white/25 via-white/10 to-transparent pointer-events-none"></div>
+                    </div>
 
-                {/* Cards Grid: 2 columns on mobile, auto-expanding flex rows on sm+ */}
-                <div
-                  className="relative z-10 grid grid-cols-2 sm:flex sm:flex-wrap gap-3 sm:gap-4 md:gap-5 pt-4 sm:pt-6"
-                  data-cms-locked="true"
-                >
-                  {studentPacksToDisplay.map((pack, i) => breakpoint !== "base" && isLoneCard(i, studentPacksToDisplay.length, studentCols) ? (
-                    <FeaturedPackCard
-                      key={pack.id}
-                      image={pack.image}
-                      title={pack.title}
-                      description={pack.fullDescription || pack.description}
-                      metricLeft={pack.metricLeft}
-                      metricLeftIcon={pack.metricLeftIcon}
-                      metricRight={pack.metricRight}
-                      highlights={pack.highlights?.length ? pack.highlights : DEFAULT_HIGHLIGHTS}
-                      link={pack.link}
-                      badge={
-                        <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-surface-container-lowest/90 backdrop-blur-sm text-[10px] font-bold text-white flex items-center gap-1 shadow-sm border border-white/10">
-                          <span className="material-symbols-outlined text-[14px] text-tertiary">{pack.badgeIcon}</span>
-                          <span>{pack.badge}</span>
+                    {/* Top bar with avatar & description */}
+                    <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4 pb-4 sm:pb-6 border-b border-white/10 bg-[#100c1c] -mx-4 -mt-4 px-4 pt-4 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6 md:-mx-8 md:-mt-8 md:px-8 md:pt-8">
+                      <div className="flex items-center gap-4">
+                        <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white/15 backdrop-blur-sm flex items-center justify-center text-white shrink-0 border border-white/20">
+                          <span className="material-symbols-outlined text-[32px]">
+                            {sec.icon || "school"}
+                          </span>
                         </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h3 className="text-2xl md:text-3xl text-white font-extrabold tracking-tight">
+                              {sec.title}
+                            </h3>
+                            {sec.badge && (
+                              <span className="hidden sm:inline-flex px-3 py-0.5 rounded-full text-[11px] font-semibold bg-white/10 text-bloom-200 backdrop-blur-sm border border-white/15">
+                                {sec.badge}
+                              </span>
+                            )}
+                          </div>
+                          {sec.description && (
+                            <p className="text-sm sm:text-sm text-bloom-100/90 mt-0.5">
+                              {sec.description}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <Link
+                        to={sec.ctaHref}
+                        className="inline-flex items-center gap-1.5 text-sm sm:text-xs font-bold text-white hover:text-bloom-200 transition-colors shrink-0 self-start md:self-auto"
+                      >
+                        <span>{sec.ctaText}</span>
+                        <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
+                      </Link>
+                    </div>
+
+                    {/* Cards Grid */}
+                    <div
+                      className={
+                        sec.layoutStyle === "teacher"
+                          ? "relative z-10 grid grid-cols-2 sm:flex sm:flex-wrap gap-3 sm:gap-3.5 md:gap-4 pt-4 sm:pt-6"
+                          : "relative z-10 grid grid-cols-2 sm:flex sm:flex-wrap gap-3 sm:gap-4 md:gap-5 pt-4 sm:pt-6"
                       }
-                    />
-                  ) : (
-                    <article
-                      key={pack.id}
-                      onClick={() => pack.link && navigate(pack.link)}
-                      className="group cursor-pointer flex-1 min-w-0 basis-[calc(50%-0.35rem)] sm:basis-[calc(50%-0.55rem)] lg:basis-[calc(25%-1rem)] bg-white hover:bg-slate-50/95 rounded-xl sm:rounded-2xl overflow-hidden p-3 sm:p-3 md:p-4 flex flex-col justify-between transition-all duration-300 hover:-translate-y-1.5 shadow-lg hover:ring-2 hover:ring-bloom-300"
+                      data-cms-locked="true"
                     >
-                      <div>
-                        {/* Visual media container */}
-                        <div className="relative -mx-3 -mt-3 sm:-mx-3 sm:-mt-3 md:-mx-4 md:-mt-4 h-32 sm:h-36 md:h-48 overflow-hidden bg-slate-100 mb-2.5 sm:mb-4">
-                          <img
-                            src={pack.image}
-                            alt={pack.title}
-                            loading="lazy"
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                      {sec.items.map((item, i) => {
+                        const lone =
+                          breakpoint !== "base" && isLoneCard(i, sec.items.length, cols);
+
+                        if (sec.layoutStyle === "teacher") {
+                          return lone ? (
+                            <FeaturedPackCard
+                              key={item.id}
+                              image={item.image}
+                              title={item.title}
+                              description={item.fullDescription || item.description}
+                              highlights={
+                                item.highlights?.length
+                                  ? item.highlights
+                                  : [
+                                      "Listo para el aula",
+                                      "Clases online o presenciales",
+                                      "Ahorra horas de preparación"
+                                    ]
+                              }
+                              link={item.link}
+                              badge={
+                                <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded text-[10px] font-bold bg-surface-container-highest/90 text-white backdrop-blur-sm border border-white/10">
+                                  {item.levelBadge}
+                                </span>
+                              }
+                            />
+                          ) : (
+                            <article
+                              key={item.id}
+                              onClick={() => item.link && navigate(item.link)}
+                              className="group cursor-pointer flex-1 min-w-0 basis-[calc(50%-0.35rem)] sm:basis-[calc(33.333%-0.7rem)] lg:basis-[calc(20%-0.85rem)] bg-white hover:bg-slate-50/95 rounded-xl sm:rounded-2xl overflow-hidden p-3 sm:p-3 md:p-4 flex flex-col justify-between transition-all duration-300 hover:-translate-y-1.5 shadow-lg hover:ring-2 hover:ring-bloom-300"
+                            >
+                              <div>
+                                <div className="relative -mx-3 -mt-3 sm:-mx-3 sm:-mt-3 md:-mx-4 md:-mt-4 h-28 sm:h-32 md:h-40 overflow-hidden bg-slate-100 mb-2.5 sm:mb-3">
+                                  <img
+                                    src={item.image}
+                                    alt={item.title}
+                                    loading="lazy"
+                                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                                  />
+                                  <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded text-[11px] sm:text-[10px] font-bold bg-surface-container-highest/90 text-white backdrop-blur-sm border border-white/10">
+                                    {item.levelBadge}
+                                  </span>
+                                </div>
+                                <h4 className="text-sm sm:text-xs md:text-sm font-bold text-slate-900 group-hover:text-bloom-700 transition-colors mb-1.5 sm:mb-1.5 line-clamp-2 sm:line-clamp-1">
+                                  {item.title}
+                                </h4>
+                                <p className="text-base sm:text-lg text-slate-700 font-medium line-clamp-3 mb-2.5 sm:mb-4 leading-relaxed">
+                                  {item.description}
+                                </p>
+                              </div>
+
+                              <Link
+                                to={item.link}
+                                onClick={(e) => e.stopPropagation()}
+                                className="w-full py-2 sm:py-2 px-2.5 sm:px-3 rounded-full bg-primary-container hover:bg-primary text-on-primary-container shadow-[0_0_20px_rgba(124,58,237,0.4)] text-xs sm:text-xs font-bold flex items-center justify-center gap-1 hover:shadow-[0_0_16px_rgba(124,58,237,0.4)] transition-all truncate"
+                              >
+                                <span>VER PACK</span>
+                                <span className="material-symbols-outlined text-[14px] sm:text-[15px] group-hover:translate-x-1 transition-transform">
+                                  arrow_forward
+                                </span>
+                              </Link>
+                            </article>
+                          );
+                        }
+
+                        if (sec.layoutStyle === "reading") {
+                          return lone ? (
+                            <FeaturedPackCard
+                              key={item.id}
+                              image={item.image}
+                              title={item.title}
+                              description={item.fullDescription || item.description}
+                              metricLeft="Con audio nativo"
+                              metricLeftIcon="headphones"
+                              metricRight={item.audioTime}
+                              highlights={
+                                item.highlights?.length
+                                  ? item.highlights
+                                  : [item.levelBadge, "Audio nativo", "Glosario incluido"]
+                              }
+                              link={item.link}
+                              badge={
+                                <>
+                                  <span className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-surface-container-lowest/90 backdrop-blur-sm text-[10px] font-bold text-white flex items-center gap-1 shadow-sm border border-white/10">
+                                    <span className="material-symbols-outlined text-[14px] text-tertiary">
+                                      auto_stories
+                                    </span>
+                                    <span>{item.category || "Reading for Pleasure"}</span>
+                                  </span>
+                                  <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded text-[10px] font-bold bg-surface-container-lowest/80 text-white backdrop-blur-sm border border-white/10">
+                                    {item.levelBadge}
+                                  </span>
+                                </>
+                              }
+                            />
+                          ) : (
+                            <article
+                              key={item.id}
+                              onClick={() => item.link && navigate(item.link)}
+                              className="group cursor-pointer flex-1 min-w-0 basis-[calc(50%-0.35rem)] sm:basis-[calc(50%-0.55rem)] lg:basis-[calc(25%-1rem)] bg-white hover:bg-slate-50/95 rounded-xl sm:rounded-2xl overflow-hidden p-3 sm:p-3 md:p-4 flex flex-col justify-between transition-all duration-300 hover:-translate-y-1.5 shadow-lg hover:ring-2 hover:ring-bloom-300"
+                            >
+                              <div>
+                                <div className="relative -mx-3 -mt-3 sm:-mx-3 sm:-mt-3 md:-mx-4 md:-mt-4 h-32 sm:h-36 md:h-48 overflow-hidden bg-slate-100 mb-2.5 sm:mb-4">
+                                  <img
+                                    src={item.image}
+                                    alt={item.title}
+                                    loading="lazy"
+                                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                                  />
+                                  <span className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-surface-container-lowest/90 backdrop-blur-sm text-[11px] sm:text-[10px] font-bold text-white flex items-center gap-1 shadow-sm border border-white/10">
+                                    <span className="material-symbols-outlined text-[14px] text-tertiary">
+                                      auto_stories
+                                    </span>
+                                    <span>{item.category || "Reading for Pleasure"}</span>
+                                  </span>
+                                  <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded text-[11px] sm:text-[10px] font-bold bg-surface-container-lowest/80 text-white backdrop-blur-sm border border-white/10">
+                                    {item.levelBadge}
+                                  </span>
+                                </div>
+                                <h4 className="text-sm sm:text-sm md:text-base font-bold text-slate-900 group-hover:text-bloom-700 transition-colors mb-1.5 sm:mb-2 tracking-wide line-clamp-2 sm:line-clamp-1">
+                                  {item.title}
+                                </h4>
+                                <p className="text-base sm:text-lg text-slate-700 font-medium line-clamp-3 mb-2.5 sm:mb-4 leading-relaxed">
+                                  {item.description}
+                                </p>
+                              </div>
+
+                              <div>
+                                <div className="flex items-center justify-between text-[11px] sm:text-xs text-slate-500 mb-2.5 sm:mb-3 pt-2 border-t border-slate-100">
+                                  <span className="flex items-center gap-1 text-slate-600">
+                                    <span className="material-symbols-outlined text-[15px] text-bloom-600">
+                                      headphones
+                                    </span>{" "}
+                                    Con audio nativo
+                                  </span>
+                                  <span className="text-slate-900 font-bold text-xs sm:text-[11px]">
+                                    {item.audioTime}
+                                  </span>
+                                </div>
+                                <Link
+                                  to={item.link}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="w-full py-2.5 sm:py-2.5 px-3 sm:px-4 rounded-full bg-primary-container hover:bg-primary text-on-primary-container shadow-[0_0_20px_rgba(124,58,237,0.4)] text-xs sm:text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 hover:shadow-[0_0_18px_rgba(124,58,237,0.4)] transition-all truncate"
+                                >
+                                  <span>VER PACK</span>
+                                  <span className="material-symbols-outlined text-[14px] sm:text-[16px] group-hover:translate-x-1 transition-transform">
+                                    arrow_forward
+                                  </span>
+                                </Link>
+                              </div>
+                            </article>
+                          );
+                        }
+
+                        // Default ("student") rich layout
+                        return lone ? (
+                          <FeaturedPackCard
+                            key={item.id}
+                            image={item.image}
+                            title={item.title}
+                            description={item.fullDescription || item.description}
+                            metricLeft={item.metricLeft}
+                            metricLeftIcon={item.metricLeftIcon}
+                            metricRight={item.metricRight}
+                            highlights={
+                              item.highlights?.length ? item.highlights : DEFAULT_HIGHLIGHTS
+                            }
+                            link={item.link}
+                            badge={
+                              <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-surface-container-lowest/90 backdrop-blur-sm text-[10px] font-bold text-white flex items-center gap-1 shadow-sm border border-white/10">
+                                <span className="material-symbols-outlined text-[14px] text-tertiary">
+                                  {item.badgeIcon}
+                                </span>
+                                <span>{item.badge}</span>
+                              </div>
+                            }
                           />
-                          <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-surface-container-lowest/90 backdrop-blur-sm text-[11px] sm:text-[10px] font-bold text-white flex items-center gap-1 shadow-sm border border-white/10">
-                            <span className="material-symbols-outlined text-[14px] text-tertiary">
-                              {pack.badgeIcon}
+                        ) : (
+                          <article
+                            key={item.id}
+                            onClick={() => item.link && navigate(item.link)}
+                            className="group cursor-pointer flex-1 min-w-0 basis-[calc(50%-0.35rem)] sm:basis-[calc(50%-0.55rem)] lg:basis-[calc(25%-1rem)] bg-white hover:bg-slate-50/95 rounded-xl sm:rounded-2xl overflow-hidden p-3 sm:p-3 md:p-4 flex flex-col justify-between transition-all duration-300 hover:-translate-y-1.5 shadow-lg hover:ring-2 hover:ring-bloom-300"
+                          >
+                            <div>
+                              <div className="relative -mx-3 -mt-3 sm:-mx-3 sm:-mt-3 md:-mx-4 md:-mt-4 h-32 sm:h-36 md:h-48 overflow-hidden bg-slate-100 mb-2.5 sm:mb-4">
+                                <img
+                                  src={item.image}
+                                  alt={item.title}
+                                  loading="lazy"
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                                />
+                                <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-surface-container-lowest/90 backdrop-blur-sm text-[11px] sm:text-[10px] font-bold text-white flex items-center gap-1 shadow-sm border border-white/10">
+                                  <span className="material-symbols-outlined text-[14px] text-tertiary">
+                                    {item.badgeIcon}
+                                  </span>
+                                  <span>{item.badge}</span>
+                                </div>
+                              </div>
+
+                              <h4 className="text-sm sm:text-sm md:text-base font-bold text-slate-900 group-hover:text-bloom-700 transition-colors mb-1.5 sm:mb-2 leading-snug line-clamp-2">
+                                {item.title}
+                              </h4>
+                              <p className="text-base sm:text-lg text-slate-700 font-medium line-clamp-3 mb-2.5 sm:mb-4 leading-relaxed">
+                                {item.description}
+                              </p>
+                            </div>
+
+                            <div>
+                              <div className="flex items-center justify-between text-[11px] sm:text-xs text-slate-500 mb-2.5 sm:mb-3 pt-2 border-t border-slate-100">
+                                <span className="flex items-center gap-1 text-slate-600">
+                                  <span className="material-symbols-outlined text-[15px] text-bloom-600">
+                                    {item.metricLeftIcon}
+                                  </span>
+                                  {item.metricLeft}
+                                </span>
+                                <span className="text-slate-900 font-bold text-xs sm:text-[11px]">
+                                  {item.metricRight}
+                                </span>
+                              </div>
+                              <Link
+                                to={item.link}
+                                onClick={(e) => e.stopPropagation()}
+                                className="w-full py-2.5 sm:py-2.5 px-3 sm:px-4 rounded-full bg-primary-container hover:bg-primary text-on-primary-container shadow-[0_0_20px_rgba(124,58,237,0.4)] text-xs sm:text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 hover:shadow-[0_0_18px_rgba(124,58,237,0.4)] transition-all truncate"
+                              >
+                                <span>VER PACK</span>
+                                <span className="material-symbols-outlined text-[14px] sm:text-[16px] group-hover:translate-x-1 transition-transform">
+                                  arrow_forward
+                                </span>
+                              </Link>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  {/* ========================================== */}
+                  {/* BANNER TEST DE DIAGNÓSTICO DE NIVEL MCER */}
+                  {/* ========================================== */}
+                  {secIdx === 0 && (
+                    <div className="relative rounded-3xl bg-gradient-to-r from-surface-container-low via-surface-container to-surface-container-low p-6 sm:p-8 md:p-10 overflow-hidden shadow-xl border border-white/10">
+                      <div className="absolute -right-20 -bottom-20 w-80 h-80 bg-primary-container/25 rounded-full blur-[90px] pointer-events-none blob-wander-a"></div>
+                      <div className="absolute -left-16 -top-16 w-64 h-64 bg-tertiary-container/20 rounded-full blur-[80px] pointer-events-none blob-wander-b"></div>
+
+                      <div className="relative z-10 flex flex-col lg:flex-row items-center justify-between gap-6 lg:gap-8">
+                        <div className="flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-left gap-5 max-w-3xl">
+                          <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-primary-container/30 flex items-center justify-center text-primary shrink-0 shadow-[0_0_24px_rgba(124,58,237,0.35)] border border-primary/20">
+                            <span className="material-symbols-outlined text-[32px] sm:text-[36px]">
+                              psychology
                             </span>
-                            <span>{pack.badge}</span>
+                          </div>
+                          <div className="flex flex-col gap-2">
+                            <div className="inline-flex items-center gap-2 self-center sm:self-start">
+                              <span className="w-2 h-2 rounded-full bg-tertiary"></span>
+                              <span className="text-[11px] font-bold tracking-widest text-secondary uppercase">
+                                Diagnóstico Adaptativo con IA
+                              </span>
+                            </div>
+                            <h3 className="text-xl sm:text-2xl md:text-3xl text-on-surface font-extrabold leading-tight">
+                              ¿No estás seguro de cuál es tu nivel exacto?
+                            </h3>
+                            <p className="text-xs sm:text-sm text-on-surface-variant max-w-xl leading-relaxed">
+                              Realiza nuestro test diagnóstico adaptativo en 5 minutos. Evaluaremos tu gramática, vocabulario, lectura y comprensión auditiva para recomendarte el curso ideal para vos.
+                            </p>
                           </div>
                         </div>
 
-                        <h4 className="text-sm sm:text-sm md:text-base font-bold text-slate-900 group-hover:text-bloom-700 transition-colors mb-1.5 sm:mb-2 leading-snug line-clamp-2">
-                          {pack.title}
-                        </h4>
-                        <p className="text-base sm:text-lg text-slate-700 font-medium line-clamp-3 mb-2.5 sm:mb-4 leading-relaxed">
-                          {pack.description}
-                        </p>
-                      </div>
-
-                      <div>
-                        <div className="flex items-center justify-between text-[11px] sm:text-xs text-slate-500 mb-2.5 sm:mb-3 pt-2 border-t border-slate-100">
-                          <span className="flex items-center gap-1 text-slate-600">
-                            <span className="material-symbols-outlined text-[15px] text-bloom-600">
-                              {pack.metricLeftIcon}
-                            </span>
-                            {pack.metricLeft}
-                          </span>
-                          <span className="text-slate-900 font-bold text-xs sm:text-[11px]">{pack.metricRight}</span>
+                        <div className="shrink-0 w-full sm:w-auto">
+                          <Link
+                            to="/test-de-nivel"
+                            className="w-full sm:w-auto px-7 sm:px-8 py-3.5 sm:py-4 rounded-full bg-gradient-to-r from-primary-container to-secondary-container hover:from-primary-container/90 hover:to-secondary-container/90 text-on-primary-container text-sm sm:text-base font-bold shadow-[0_0_30px_rgba(124,58,237,0.45)] hover:shadow-[0_0_40px_rgba(124,58,237,0.65)] hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center justify-center gap-2.5"
+                          >
+                            <span className="material-symbols-outlined text-[22px]">auto_awesome</span>
+                            <span>Iniciar Test de Diagnóstico Gratuito</span>
+                          </Link>
                         </div>
-                        <Link
-                          to={pack.link}
-                          onClick={(e) => e.stopPropagation()}
-                          className="w-full py-2.5 sm:py-2.5 px-3 sm:px-4 rounded-full bg-primary-container hover:bg-primary text-on-primary-container shadow-[0_0_20px_rgba(124,58,237,0.4)] text-xs sm:text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 hover:shadow-[0_0_18px_rgba(124,58,237,0.4)] transition-all truncate"
-                        >
-                          <span>VER PACK</span>
-                          <span className="material-symbols-outlined text-[14px] sm:text-[16px] group-hover:translate-x-1 transition-transform">
-                            arrow_forward
-                          </span>
-                        </Link>
                       </div>
-                    </article>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {/* ========================================== */}
-            {/* BANNER TEST DE DIAGNÓSTICO DE NIVEL MCER */}
-            {/* ========================================== */}
-            <div className="relative rounded-3xl bg-gradient-to-r from-surface-container-low via-surface-container to-surface-container-low p-6 sm:p-8 md:p-10 overflow-hidden shadow-xl border border-white/10">
-              <div className="absolute -right-20 -bottom-20 w-80 h-80 bg-primary-container/25 rounded-full blur-[90px] pointer-events-none blob-wander-a"></div>
-              <div className="absolute -left-16 -top-16 w-64 h-64 bg-tertiary-container/20 rounded-full blur-[80px] pointer-events-none blob-wander-b"></div>
-
-              <div className="relative z-10 flex flex-col lg:flex-row items-center justify-between gap-6 lg:gap-8">
-                <div className="flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-left gap-5 max-w-3xl">
-                  <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-primary-container/30 flex items-center justify-center text-primary shrink-0 shadow-[0_0_24px_rgba(124,58,237,0.35)] border border-primary/20">
-                    <span className="material-symbols-outlined text-[32px] sm:text-[36px]">psychology</span>
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    <div className="inline-flex items-center gap-2 self-center sm:self-start">
-                      <span className="w-2 h-2 rounded-full bg-tertiary"></span>
-                      <span className="text-[11px] font-bold tracking-widest text-secondary uppercase">
-                        Diagnóstico Adaptativo con IA
-                      </span>
                     </div>
-                    <h3 className="text-xl sm:text-2xl md:text-3xl text-on-surface font-extrabold leading-tight">
-                      ¿No estás seguro de cuál es tu nivel exacto?
-                    </h3>
-                    <p className="text-xs sm:text-sm text-on-surface-variant max-w-xl leading-relaxed">
-                      Realiza nuestro test diagnóstico adaptativo en 5 minutos. Evaluaremos tu gramática, vocabulario, lectura y comprensión auditiva para recomendarte el curso ideal para vos.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="shrink-0 w-full sm:w-auto">
-                  <Link
-                    to="/test-de-nivel"
-                    className="w-full sm:w-auto px-7 sm:px-8 py-3.5 sm:py-4 rounded-full bg-gradient-to-r from-primary-container to-secondary-container hover:from-primary-container/90 hover:to-secondary-container/90 text-on-primary-container text-sm sm:text-base font-bold shadow-[0_0_30px_rgba(124,58,237,0.45)] hover:shadow-[0_0_40px_rgba(124,58,237,0.65)] hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center justify-center gap-2.5"
-                  >
-                    <span className="material-symbols-outlined text-[22px]">auto_awesome</span>
-                    <span>Iniciar Test de Diagnóstico Gratuito</span>
-                  </Link>
-                </div>
-              </div>
-            </div>
-
-            {/* ========================================== */}
-            {/* BLOQUE 2: PARA DOCENTES */}
-            {/* ========================================== */}
-            {(activeCategoryTab === "all" || activeCategoryTab === "docentes") && (
-              <section
-                className="bg-[#151023] border border-white/10 rounded-2xl md:rounded-[2.5rem] p-4 sm:p-6 md:p-8 shadow-2xl relative overflow-hidden text-white"
-                id="para-docentes"
-              >
-                <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
-                  <div className="w-[460px] h-[360px] rounded-full bg-white/20 blur-[110px] absolute -right-20 -bottom-20 blob-wander-a"></div>
-                  <div className="w-[360px] h-[320px] rounded-full bg-white/15 blur-[100px] absolute left-10 -top-10 blob-wander-b"></div>
-                  <div className="w-[420px] h-[340px] rounded-full bg-white/20 blur-[120px] absolute -left-16 -bottom-24 blob-wander-c"></div>
-                  <div className="w-[320px] h-[280px] rounded-full bg-white/10 blur-[90px] absolute right-1/3 -top-16 blob-wander-d"></div>
-                  <div className="absolute bottom-0 inset-x-0 h-24 bg-gradient-to-t from-white/25 via-white/10 to-transparent pointer-events-none"></div>
-                </div>
-
-                {/* Section Header */}
-                <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-white/10 bg-[#100c1c] -mx-4 -mt-4 px-4 pt-4 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6 md:-mx-8 md:-mt-8 md:px-8 md:pt-8">
-                  <div className="flex items-center gap-4">
-                    <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white/15 backdrop-blur-sm flex items-center justify-center text-white shrink-0 border border-white/20">
-                      <span className="material-symbols-outlined text-[32px]">groups</span>
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-2xl md:text-3xl text-white font-extrabold tracking-tight">
-                          Para docentes
-                        </h3>
-                        <span className="hidden sm:inline-flex px-3 py-0.5 rounded-full text-[11px] font-semibold bg-white/10 text-bloom-200 backdrop-blur-sm border border-white/15">
-                          Teacher Ready
-                        </span>
-                      </div>
-                      <p className="text-sm sm:text-sm text-bloom-100/90 mt-0.5">
-                        Materiales listos para usar en el aula o clases online que ahorran horas de preparación y potencian tus clases.
-                      </p>
-                    </div>
-                  </div>
-                  <Link
-                    to="/products"
-                    className="inline-flex items-center gap-1.5 text-sm sm:text-xs font-bold text-white hover:text-bloom-200 transition-colors shrink-0 self-start md:self-auto"
-                  >
-                    <span>Ver packs docentes ({teacherPacksToDisplay.length})</span>
-                    <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
-                  </Link>
-                </div>
-
-                {/* 5 Cards: 2 columns on mobile, auto-expanding flex rows on sm+ */}
-                <div
-                  className="relative z-10 grid grid-cols-2 sm:flex sm:flex-wrap gap-3 sm:gap-3.5 md:gap-4 pt-4 sm:pt-6"
-                  data-cms-locked="true"
-                >
-                  {teacherPacksToDisplay.map((pack, i) => breakpoint !== "base" && isLoneCard(i, teacherPacksToDisplay.length, teacherCols) ? (
-                    <FeaturedPackCard
-                      key={pack.id}
-                      image={pack.image}
-                      title={pack.title}
-                      description={pack.fullDescription || pack.description}
-                      highlights={pack.highlights?.length ? pack.highlights : ["Listo para el aula", "Clases online o presenciales", "Ahorra horas de preparación"]}
-                      link={pack.link}
-                      badge={
-                        <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded text-[10px] font-bold bg-surface-container-highest/90 text-white backdrop-blur-sm border border-white/10">
-                          {pack.levelBadge}
-                        </span>
-                      }
-                    />
-                  ) : (
-                    <article
-                      key={pack.id}
-                      onClick={() => pack.link && navigate(pack.link)}
-                      className="group cursor-pointer flex-1 min-w-0 basis-[calc(50%-0.35rem)] sm:basis-[calc(33.333%-0.7rem)] lg:basis-[calc(20%-0.85rem)] bg-white hover:bg-slate-50/95 rounded-xl sm:rounded-2xl overflow-hidden p-3 sm:p-3 md:p-4 flex flex-col justify-between transition-all duration-300 hover:-translate-y-1.5 shadow-lg hover:ring-2 hover:ring-bloom-300"
-                    >
-                      <div>
-                        <div className="relative -mx-3 -mt-3 sm:-mx-3 sm:-mt-3 md:-mx-4 md:-mt-4 h-28 sm:h-32 md:h-40 overflow-hidden bg-slate-100 mb-2.5 sm:mb-3">
-                          <img
-                            src={pack.image}
-                            alt={pack.title}
-                            loading="lazy"
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                          />
-                          <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded text-[11px] sm:text-[10px] font-bold bg-surface-container-highest/90 text-white backdrop-blur-sm border border-white/10">
-                            {pack.levelBadge}
-                          </span>
-                        </div>
-                        <h4 className="text-sm sm:text-xs md:text-sm font-bold text-slate-900 group-hover:text-bloom-700 transition-colors mb-1.5 sm:mb-1.5 line-clamp-2 sm:line-clamp-1">
-                          {pack.title}
-                        </h4>
-                        <p className="text-base sm:text-lg text-slate-700 font-medium line-clamp-3 mb-2.5 sm:mb-4 leading-relaxed">
-                          {pack.description}
-                        </p>
-                      </div>
-
-                      <Link
-                        to={pack.link}
-                        onClick={(e) => e.stopPropagation()}
-                        className="w-full py-2 sm:py-2 px-2.5 sm:px-3 rounded-full bg-primary-container hover:bg-primary text-on-primary-container shadow-[0_0_20px_rgba(124,58,237,0.4)] text-xs sm:text-xs font-bold flex items-center justify-center gap-1 hover:shadow-[0_0_16px_rgba(124,58,237,0.4)] transition-all truncate"
-                      >
-                        <span>VER PACK</span>
-                        <span className="material-symbols-outlined text-[14px] sm:text-[15px] group-hover:translate-x-1 transition-transform">
-                          arrow_forward
-                        </span>
-                      </Link>
-                    </article>
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {/* ========================================== */}
-            {/* BLOQUE 3: READING FOR PLEASURE */}
-            {/* ========================================== */}
-            {(activeCategoryTab === "all" || activeCategoryTab === "reading") && (
-              <section
-                className="bg-[#151023] border border-white/10 rounded-2xl md:rounded-[2.5rem] p-4 sm:p-6 md:p-8 shadow-2xl relative overflow-hidden text-white"
-                id="reading-for-pleasure"
-              >
-                <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
-                  <div className="w-[460px] h-[360px] rounded-full bg-white/20 blur-[110px] absolute -right-20 -bottom-20 blob-wander-a"></div>
-                  <div className="w-[360px] h-[320px] rounded-full bg-white/15 blur-[100px] absolute left-10 -top-10 blob-wander-b"></div>
-                  <div className="w-[420px] h-[340px] rounded-full bg-white/20 blur-[120px] absolute -left-16 -bottom-24 blob-wander-c"></div>
-                  <div className="w-[320px] h-[280px] rounded-full bg-white/10 blur-[90px] absolute right-1/3 -top-16 blob-wander-d"></div>
-                  <div className="absolute bottom-0 inset-x-0 h-24 bg-gradient-to-t from-white/25 via-white/10 to-transparent pointer-events-none"></div>
-                </div>
-
-                {/* Section Header */}
-                <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-white/10 bg-[#100c1c] -mx-4 -mt-4 px-4 pt-4 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6 md:-mx-8 md:-mt-8 md:px-8 md:pt-8">
-                  <div className="flex items-center gap-4">
-                    <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white/15 backdrop-blur-sm flex items-center justify-center text-white shrink-0 border border-white/20">
-                      <span className="material-symbols-outlined text-[32px]">auto_stories</span>
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-2xl md:text-3xl text-white font-extrabold tracking-tight">
-                          Reading for Pleasure
-                        </h3>
-                        <span className="hidden sm:inline-flex px-3 py-0.5 rounded-full text-[11px] font-semibold bg-white/10 text-bloom-200 backdrop-blur-sm border border-white/15">
-                          Audiobooks + Glosario
-                        </span>
-                      </div>
-                      <p className="text-sm sm:text-sm text-bloom-100/90 mt-0.5">
-                        Historias fascinantes para disfrutar de la lectura en inglés, enriquecer tu vocabulario natural y sumergirte en nuevos mundos.
-                      </p>
-                    </div>
-                  </div>
-                  <Link
-                    to="/mis-cursos"
-                    className="inline-flex items-center gap-1.5 text-sm sm:text-xs font-bold text-white hover:text-bloom-200 transition-colors shrink-0 self-start md:self-auto"
-                  >
-                    <span>Ver biblioteca completa ({readingPacksToDisplay.length} libros)</span>
-                    <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
-                  </Link>
-                </div>
-
-                {/* 4 Story Cards: 2 columns on mobile, auto-expanding flex rows on sm+ */}
-                <div
-                  className="relative z-10 grid grid-cols-2 sm:flex sm:flex-wrap gap-3 sm:gap-4 md:gap-5 pt-4 sm:pt-6"
-                  data-cms-locked="true"
-                >
-                  {readingPacksToDisplay.map((novel, i) => breakpoint !== "base" && isLoneCard(i, readingPacksToDisplay.length, readingCols) ? (
-                    <FeaturedPackCard
-                      key={novel.id}
-                      image={novel.image}
-                      title={novel.title}
-                      description={novel.fullDescription || novel.description}
-                      metricLeft="Con audio nativo"
-                      metricLeftIcon="headphones"
-                      metricRight={novel.audioTime}
-                      highlights={novel.highlights?.length ? novel.highlights : [novel.levelBadge, "Audio nativo", "Glosario incluido"]}
-                      link={novel.link}
-                      badge={
-                        <>
-                          <span className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-surface-container-lowest/90 backdrop-blur-sm text-[10px] font-bold text-white flex items-center gap-1 shadow-sm border border-white/10">
-                            <span className="material-symbols-outlined text-[14px] text-tertiary">auto_stories</span>
-                            <span>{novel.category || "Reading for Pleasure"}</span>
-                          </span>
-                          <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded text-[10px] font-bold bg-surface-container-lowest/80 text-white backdrop-blur-sm border border-white/10">
-                            {novel.levelBadge}
-                          </span>
-                        </>
-                      }
-                    />
-                  ) : (
-                    <article
-                      key={novel.id}
-                      onClick={() => novel.link && navigate(novel.link)}
-                      className="group cursor-pointer flex-1 min-w-0 basis-[calc(50%-0.35rem)] sm:basis-[calc(50%-0.55rem)] lg:basis-[calc(25%-1rem)] bg-white hover:bg-slate-50/95 rounded-xl sm:rounded-2xl overflow-hidden p-3 sm:p-3 md:p-4 flex flex-col justify-between transition-all duration-300 hover:-translate-y-1.5 shadow-lg hover:ring-2 hover:ring-bloom-300"
-                    >
-                      <div>
-                        <div className="relative -mx-3 -mt-3 sm:-mx-3 sm:-mt-3 md:-mx-4 md:-mt-4 h-32 sm:h-36 md:h-48 overflow-hidden bg-slate-100 mb-2.5 sm:mb-4">
-                          <img
-                            src={novel.image}
-                            alt={novel.title}
-                            loading="lazy"
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                          />
-                          <span className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-surface-container-lowest/90 backdrop-blur-sm text-[11px] sm:text-[10px] font-bold text-white flex items-center gap-1 shadow-sm border border-white/10">
-                            <span className="material-symbols-outlined text-[14px] text-tertiary">auto_stories</span>
-                            <span>{novel.category || "Reading for Pleasure"}</span>
-                          </span>
-                          <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded text-[11px] sm:text-[10px] font-bold bg-surface-container-lowest/80 text-white backdrop-blur-sm border border-white/10">
-                            {novel.levelBadge}
-                          </span>
-                        </div>
-                        <h4 className="text-sm sm:text-sm md:text-base font-bold text-slate-900 group-hover:text-bloom-700 transition-colors mb-1.5 sm:mb-2 tracking-wide line-clamp-2 sm:line-clamp-1">
-                          {novel.title}
-                        </h4>
-                        <p className="text-base sm:text-lg text-slate-700 font-medium line-clamp-3 mb-2.5 sm:mb-4 leading-relaxed">
-                          {novel.description}
-                        </p>
-                      </div>
-
-                      <div>
-                        <div className="flex items-center justify-between text-[11px] sm:text-xs text-slate-500 mb-2.5 sm:mb-3 pt-2 border-t border-slate-100">
-                          <span className="flex items-center gap-1 text-slate-600">
-                            <span className="material-symbols-outlined text-[15px] text-bloom-600">
-                              headphones
-                            </span>{" "}
-                            Con audio nativo
-                          </span>
-                          <span className="text-slate-900 font-bold text-xs sm:text-[11px]">{novel.audioTime}</span>
-                        </div>
-                        <Link
-                          to={novel.link}
-                          onClick={(e) => e.stopPropagation()}
-                          className="w-full py-2.5 sm:py-2.5 px-3 sm:px-4 rounded-full bg-primary-container hover:bg-primary text-on-primary-container shadow-[0_0_20px_rgba(124,58,237,0.4)] text-xs sm:text-xs font-bold flex items-center justify-center gap-1 sm:gap-1.5 hover:shadow-[0_0_18px_rgba(124,58,237,0.4)] transition-all truncate"
-                        >
-                          <span>VER PACK</span>
-                          <span className="material-symbols-outlined text-[14px] sm:text-[16px] group-hover:translate-x-1 transition-transform">
-                            arrow_forward
-                          </span>
-                        </Link>
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              </section>
-            )}
+                  )}
+                </React.Fragment>
+              );
+            })}
 
             {/* ========================================== */}
             {/* BANNER INFERIOR DE INSPIRACIÓN & CATÁLOGO */}

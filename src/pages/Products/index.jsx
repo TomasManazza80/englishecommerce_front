@@ -7,6 +7,7 @@ import { Add } from "../../store/redux/cart/CartAction";
 import Swal from "sweetalert2";
 import EditableText from "../../components/EditableText/EditableText.jsx";
 import CmsContext, { buildStableTextKey } from "../../store/CmsContext";
+import { DEFAULT_HOME_CATEGORIES } from "../../utils/homeCategoryUtils";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -320,6 +321,7 @@ export default function Products() {
 
   // Data states
   const [apiProducts, setApiProducts] = useState([]);
+  const [homeCategories, setHomeCategories] = useState(DEFAULT_HOME_CATEGORIES);
   const [loading, setLoading] = useState(true);
 
   // Filter states
@@ -406,7 +408,47 @@ export default function Products() {
 
   useEffect(() => {
     fetchProducts();
+    axios
+      .get(`${API_URL}/api/home-categories`)
+      .then((res) => {
+        if (Array.isArray(res.data) && res.data.length > 0) {
+          setHomeCategories(res.data);
+        }
+      })
+      .catch(() => {});
   }, [fetchProducts]);
+
+  const audienceOptions = useMemo(() => {
+    const baseMap = new Map();
+    homeCategories.forEach((c) => baseMap.set(c.slug, c));
+    const custom = homeCategories.filter(
+      (c) => !["estudiantes", "docentes", "lectura"].includes(c.slug)
+    );
+    return [
+      { key: "all", label: "Todos los perfiles", icon: "" },
+      {
+        key: "students",
+        label: baseMap.get("estudiantes")?.title || "Para Estudiantes",
+        icon: baseMap.get("estudiantes")?.emoji || "🎓"
+      },
+      {
+        key: "teachers",
+        label: baseMap.get("docentes")?.title || "Para Docentes",
+        icon: baseMap.get("docentes")?.emoji || "👩‍🏫"
+      },
+      {
+        key: "lectura",
+        label: baseMap.get("lectura")?.title || "Material de Lectura",
+        icon: baseMap.get("lectura")?.emoji || "📖"
+      },
+      { key: "professionals", label: "Profesionales Tech/Corp", icon: "💼" },
+      ...custom.map((c) => ({
+        key: c.slug,
+        label: c.title,
+        icon: c.emoji || "📚"
+      }))
+    ];
+  }, [homeCategories]);
 
   // Normalizer: merge backend data with design catalog metadata
   const allCourses = useMemo(() => {
@@ -450,8 +492,12 @@ export default function Products() {
         audience = "professionals";
         audienceLabel = "Profesionales";
       } else if (p.audience) {
-        audience = rawAudience;
-        audienceLabel = p.audienceLabel || (rawAudience === "teachers" ? "Docentes" : "Estudiantes");
+        const matchedCat = homeCategories.find(
+          (hc) => String(hc.slug || "").toLowerCase() === rawAudience
+        );
+        audience = matchedCat ? matchedCat.slug : rawAudience;
+        audienceLabel =
+          p.audienceLabel || matchedCat?.title || p.audience;
       }
 
       return {
@@ -471,7 +517,7 @@ export default function Products() {
         lessonsCount: p.lessonsCount || fallback.lessonsCount || "36 Lecciones",
         tags: p.tags && p.tags.length > 0 ? p.tags : fallback.tags,
         levelLabel: customLevelLabel,
-        audienceLabel: p.audienceLabel || fallback.audienceLabel,
+        audienceLabel: audienceLabel || p.audienceLabel || fallback.audienceLabel,
         aiBadge: p.aiBadge || fallback.aiBadge,
         hasAiTutor: p.hasAiTutor !== undefined ? p.hasAiTutor : fallback.hasAiTutor,
         hasCefrCert: p.hasCefrCert !== undefined ? p.hasCefrCert : fallback.hasCefrCert,
@@ -479,7 +525,7 @@ export default function Products() {
         discountBadge: p.discountBadge || fallback.discountBadge || "50% OFF"
       };
     });
-  }, [apiProducts]);
+  }, [apiProducts, homeCategories]);
 
   // Filter and sort logic
   const filteredCourses = useMemo(() => {
@@ -492,13 +538,14 @@ export default function Products() {
 
     // Audience filter
     if (selectedAudience !== "all") {
+      const sel = selectedAudience.toLowerCase();
       result = result.filter((c) => {
         const ca = (c.audience || "").toLowerCase();
-        if (selectedAudience === "students") return ca === "students" || ca === "estudiantes";
-        if (selectedAudience === "teachers") return ca === "teachers" || ca === "docentes";
-        if (selectedAudience === "lectura") return ca === "lectura" || ca === "reading";
-        if (selectedAudience === "professionals") return ca === "professionals" || ca === "profesionales";
-        return ca === selectedAudience.toLowerCase();
+        if (sel === "students" || sel === "estudiantes") return ca === "students" || ca === "estudiantes";
+        if (sel === "teachers" || sel === "docentes") return ca === "teachers" || ca === "docentes";
+        if (sel === "lectura") return ca === "lectura" || ca === "reading";
+        if (sel === "professionals") return ca === "professionals" || ca === "profesionales";
+        return ca === sel;
       });
     }
 
@@ -964,17 +1011,18 @@ export default function Products() {
                 1. Audiencia Objetivo
               </span>
               <div className="flex flex-col gap-1.5" id="audienceGroup">
-                {AUDIENCES.map((aud) => {
+                {audienceOptions.map((aud) => {
                   const count =
                     aud.key === "all"
                       ? allCourses.length
                       : allCourses.filter((c) => {
                           const ca = (c.audience || "").toLowerCase();
-                          if (aud.key === "students") return ca === "students" || ca === "estudiantes";
-                          if (aud.key === "teachers") return ca === "teachers" || ca === "docentes";
-                          if (aud.key === "lectura") return ca === "lectura" || ca === "reading";
-                          if (aud.key === "professionals") return ca === "professionals" || ca === "profesionales";
-                          return ca === aud.key;
+                          const ak = aud.key.toLowerCase();
+                          if (ak === "students" || ak === "estudiantes") return ca === "students" || ca === "estudiantes";
+                          if (ak === "teachers" || ak === "docentes") return ca === "teachers" || ca === "docentes";
+                          if (ak === "lectura") return ca === "lectura" || ca === "reading";
+                          if (ak === "professionals") return ca === "professionals" || ca === "profesionales";
+                          return ca === ak;
                         }).length;
                   const isSelected = selectedAudience === aud.key;
 

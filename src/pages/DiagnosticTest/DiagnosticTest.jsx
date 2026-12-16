@@ -51,10 +51,50 @@ const SKILL_META = {
 const OPTION_LETTERS = ["A", "B", "C", "D"];
 const MAX_LISTENING_PLAYS = 2;
 
+const COURSE_TYPE_STYLES = {
+  estudiantes: {
+    label: "Para Estudiantes",
+    icon: "school",
+    badgeClass: "bg-primary-container/25 text-primary border-primary/35",
+  },
+  lectura: {
+    label: "Material de Lectura",
+    icon: "menu_book",
+    badgeClass: "bg-tertiary-container/25 text-tertiary border-tertiary/35",
+  },
+  docentes: {
+    label: "Para Docentes",
+    icon: "co_present",
+    badgeClass: "bg-secondary-container/25 text-secondary border-secondary/35",
+  },
+};
+
+function buildCourseWhatsappUrl(course, finalCefrLevel, profileName) {
+  const msg = encodeURIComponent(
+    `Hola! Hice el test de nivel en English Bloom y obtuve ${finalCefrLevel} (${profileName || ""}). Quiero info sobre: ${course.nombre}`
+  );
+  return `https://wa.me/+5493425466816?text=${msg}`;
+}
+
+function selectNaturalVoiceForQuestion(question) {
+  const text = `${question?.contextText || ""} ${question?.prompt || ""}`.toLowerCase();
+  if (
+    /\b(manchester|london|platform|british|tube|underground|queue|lorry)\b/.test(text)
+  ) {
+    return /\b(david|mark|tom|john|oliver|his|he )\b/.test(text)
+      ? "en-GB-OliverNeural"
+      : "en-GB-HollieNeural";
+  }
+  if (/\b(david|mark|tom|john|michael|andrew|my name is david|this is mark)\b/.test(text)) {
+    return "en-US-AndrewMultilingualNeural";
+  }
+  return "en-US-AvaMultilingualNeural";
+}
+
 export default function DiagnosticTest() {
   const navigate = useNavigate();
   const dispatch = useDispatch();
-  const { token } = useContext(authContext);
+  const { token, setToken } = useContext(authContext);
 
   // Fase: 'welcome' | 'question' | 'lead' | 'results'
   const [phase, setPhase] = useState("welcome");
@@ -69,35 +109,48 @@ export default function DiagnosticTest() {
   const [selectedOptionId, setSelectedOptionId] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Estado de audio (Web Speech API)
+  // Estado de audio (Voz Neural HD vía /api/tts con fallback a Web Speech API)
   const [playsUsed, setPlaysUsed] = useState(0);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1.0);
   const [englishVoices, setEnglishVoices] = useState([]);
   const [swappingListening, setSwappingListening] = useState(false);
 
-  // Lead capture
-  const [leadName, setLeadName] = useState("");
-  const [leadEmail, setLeadEmail] = useState("");
-  const [leadWhatsapp, setLeadWhatsapp] = useState("");
+  const audioElementRef = useRef(null);
+  const audioCacheRef = useRef(new Map());
+  const inFlightTtsRef = useRef(new Map());
+
+  // Registro / Login para desbloquear resultados
+  const [authTab, setAuthTab] = useState("register"); // 'register' | 'login'
+  const [authName, setAuthName] = useState("");
+  const [authPhone, setAuthPhone] = useState("");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [showAuthPassword, setShowAuthPassword] = useState(false);
+  const [authError, setAuthError] = useState("");
   const [completing, setCompleting] = useState(false);
 
   // Reporte final
   const [report, setReport] = useState(null);
   const [openAccordionIdx, setOpenAccordionIdx] = useState(0);
-  const [courseImgFailed, setCourseImgFailed] = useState(false);
+  const [failedCourseImgs, setFailedCourseImgs] = useState({});
 
   const questionStartRef = useRef(Date.now());
 
   const isAuthenticated = Boolean(token);
 
-  // Cargar voces disponibles del navegador para Web Speech API
+  // Cargar voces de respaldo del navegador (solo si /api/tts fallara)
   useEffect(() => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
 
     const loadVoices = () => {
       const voices = window.speechSynthesis.getVoices() || [];
-      const en = voices.filter((v) => v.lang && (v.lang.startsWith("en-US") || v.lang.startsWith("en-GB") || v.lang.startsWith("en")));
+      const en = voices.filter(
+        (v) =>
+          v.lang &&
+          (v.lang.startsWith("en-US") || v.lang.startsWith("en-GB") || v.lang.startsWith("en"))
+      );
       setEnglishVoices(en);
     };
 
@@ -110,13 +163,79 @@ export default function DiagnosticTest() {
     };
   }, []);
 
+  // Liberar URLs de audio cacheadas al desmontar
+  useEffect(() => {
+    const cache = audioCacheRef.current;
+    return () => {
+      if (audioElementRef.current) {
+        audioElementRef.current.pause();
+        audioElementRef.current = null;
+      }
+      cache.forEach((url) => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {}
+      });
+      cache.clear();
+    };
+  }, []);
+
   // Detener audio al cambiar de pregunta o salir
   const stopAudio = useCallback(() => {
+    if (audioElementRef.current) {
+      try {
+        audioElementRef.current.pause();
+        audioElementRef.current.currentTime = 0;
+      } catch {}
+      audioElementRef.current = null;
+    }
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
     setIsSpeaking(false);
+    setIsLoadingAudio(false);
   }, []);
+
+  const fetchNeuralAudioUrl = useCallback(async (question, rate) => {
+    const text = question?.contextText?.trim();
+    if (!text) return null;
+    const voice = selectNaturalVoiceForQuestion(question);
+    const cacheKey = `${question.id || text}|${voice}|${rate}`;
+
+    if (audioCacheRef.current.has(cacheKey)) {
+      return audioCacheRef.current.get(cacheKey);
+    }
+    if (inFlightTtsRef.current.has(cacheKey)) {
+      return inFlightTtsRef.current.get(cacheKey);
+    }
+
+    const reqPromise = axios
+      .post(
+        `${API_URL}/api/tts`,
+        { text, voice, rate },
+        { responseType: "blob", timeout: 20000 }
+      )
+      .then((res) => {
+        const blob = res.data;
+        if (!blob || blob.size === 0) throw new Error("Empty audio");
+        const objectUrl = URL.createObjectURL(blob);
+        audioCacheRef.current.set(cacheKey, objectUrl);
+        return objectUrl;
+      })
+      .finally(() => {
+        inFlightTtsRef.current.delete(cacheKey);
+      });
+
+    inFlightTtsRef.current.set(cacheKey, reqPromise);
+    return reqPromise;
+  }, []);
+
+  // Precargar audio natural cuando aparece una pregunta de Comprensión Auditiva
+  useEffect(() => {
+    if (currentQuestion?.skill === "listening" && currentQuestion?.contextText) {
+      fetchNeuralAudioUrl(currentQuestion, 1.0).catch(() => {});
+    }
+  }, [currentQuestion, fetchNeuralAudioUrl]);
 
   useEffect(() => {
     stopAudio();
@@ -158,8 +277,7 @@ export default function DiagnosticTest() {
     }
   };
 
-  const handlePlayAudio = () => {
-    if (!currentQuestion?.contextText) return;
+  const playFallbackWebSpeech = () => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
       Swal.fire({
         icon: "info",
@@ -172,17 +290,10 @@ export default function DiagnosticTest() {
       return;
     }
 
-    if (isSpeaking) {
-      stopAudio();
-      return;
-    }
-
-    if (playsUsed >= MAX_LISTENING_PLAYS) return;
-
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(currentQuestion.contextText);
     const preferredVoice =
-      englishVoices.find((v) => v.lang === "en-US" && v.localService) ||
+      englishVoices.find((v) => /natural|online|google/i.test(v.name) && v.lang.startsWith("en")) ||
       englishVoices.find((v) => v.lang === "en-US") ||
       englishVoices.find((v) => v.lang === "en-GB") ||
       englishVoices[0];
@@ -203,6 +314,49 @@ export default function DiagnosticTest() {
 
     setPlaysUsed((prev) => prev + 1);
     window.speechSynthesis.speak(utterance);
+  };
+
+  const handlePlayAudio = async () => {
+    if (!currentQuestion?.contextText || isLoadingAudio) return;
+
+    if (isSpeaking) {
+      stopAudio();
+      return;
+    }
+
+    if (playsUsed >= MAX_LISTENING_PLAYS) return;
+
+    try {
+      setIsLoadingAudio(true);
+      const audioUrl = await fetchNeuralAudioUrl(currentQuestion, playbackRate);
+      if (!audioUrl) throw new Error("Audio unavailable");
+
+      const audio = new Audio(audioUrl);
+      audioElementRef.current = audio;
+
+      audio.onended = () => {
+        if (audioElementRef.current === audio) {
+          audioElementRef.current = null;
+        }
+        setIsSpeaking(false);
+      };
+      audio.onerror = () => {
+        if (audioElementRef.current === audio) {
+          audioElementRef.current = null;
+        }
+        setIsSpeaking(false);
+      };
+
+      setIsLoadingAudio(false);
+      setIsSpeaking(true);
+      setPlaysUsed((prev) => prev + 1);
+      await audio.play();
+    } catch (err) {
+      console.warn("Neural TTS fallback to Web Speech:", err?.message || err);
+      setIsLoadingAudio(false);
+      setIsSpeaking(false);
+      playFallbackWebSpeech();
+    }
   };
 
   const handleCannotListen = async () => {
@@ -231,7 +385,13 @@ export default function DiagnosticTest() {
     }
   };
 
-  const finalizeDiagnostic = async (customLead = {}) => {
+  const finalizeDiagnostic = async (
+    customLead = {},
+    overrideToken = null,
+    { fallbackToAuthOnError = false } = {}
+  ) => {
+    const activeToken = overrideToken || token;
+    const headers = activeToken ? { Authorization: `Bearer ${activeToken}` } : {};
     try {
       setCompleting(true);
       const res = await axios.post(
@@ -242,20 +402,26 @@ export default function DiagnosticTest() {
           leadEmail: customLead.email,
           leadWhatsapp: customLead.whatsapp,
         },
-        { headers: authHeaders }
+        { headers }
       );
-      setCourseImgFailed(false);
+      setFailedCourseImgs({});
       setReport(res.data);
       setPhase("results");
+      return true;
     } catch (err) {
-      Swal.fire({
-        icon: "error",
-        title: "No pudimos generar tu diagnóstico",
-        text: err.response?.data?.error || "Revisá los datos ingresados e intentá nuevamente.",
-        background: "#1e192b",
-        color: "#e8def9",
-        confirmButtonColor: "#7c3aed",
-      });
+      if (fallbackToAuthOnError && (!err.response || err.response.status === 400 || err.response.status === 401)) {
+        if (customLead.email && !authEmail) {
+          setAuthEmail(customLead.email);
+        }
+        setAuthTab("login");
+        setAuthError("");
+        setPhase("lead");
+        return false;
+      }
+      setAuthError(
+        err.response?.data?.error || "No pudimos generar tu diagnóstico. Intentá nuevamente."
+      );
+      return false;
     } finally {
       setCompleting(false);
     }
@@ -280,17 +446,22 @@ export default function DiagnosticTest() {
 
       if (res.data.isCompleted) {
         if (isAuthenticated) {
-          let decodedEmail = "";
+          let decoded = null;
           try {
-            decodedEmail = jwtDecode(token)?.email || "";
+            decoded = jwtDecode(token);
           } catch {
-            decodedEmail = "";
+            decoded = null;
           }
-          if (decodedEmail) {
-            await finalizeDiagnostic({ email: decodedEmail });
+          if (decoded?.email) {
+            await finalizeDiagnostic(
+              { email: decoded.email, name: decoded.name || "" },
+              token,
+              { fallbackToAuthOnError: true }
+            );
             return;
           }
         }
+        setAuthError("");
         setPhase("lead");
         return;
       }
@@ -311,24 +482,92 @@ export default function DiagnosticTest() {
     }
   };
 
-  const handleLeadSubmit = async (e) => {
+  const handleAuthSubmit = async (e) => {
     e.preventDefault();
-    if (!leadName.trim() || !leadEmail.trim()) {
-      Swal.fire({
-        icon: "warning",
-        title: "Completá tus datos",
-        text: "Necesitamos tu nombre y email para desbloquear tu diagnóstico completo y plan sugerido.",
-        background: "#1e192b",
-        color: "#e8def9",
-        confirmButtonColor: "#7c3aed",
-      });
+    setAuthError("");
+
+    const cleanEmail = authEmail.trim();
+    const cleanName = authName.trim();
+    const cleanPhone = authPhone.trim();
+
+    if (!cleanEmail || !authPassword) {
+      setAuthError("Completá tu email y contraseña para continuar.");
       return;
     }
-    await finalizeDiagnostic({
-      name: leadName.trim(),
-      email: leadEmail.trim(),
-      whatsapp: leadWhatsapp.trim() || null,
-    });
+
+    if (authTab === "register") {
+      if (cleanName.length < 2) {
+        setAuthError("Ingresá tu nombre y apellido.");
+        return;
+      }
+      if (cleanPhone.replace(/\D/g, "").length < 8) {
+        setAuthError("Ingresá un número de WhatsApp / teléfono válido (mínimo 8 dígitos).");
+        return;
+      }
+      if (authPassword.length < 6) {
+        setAuthError("La contraseña debe tener al menos 6 caracteres.");
+        return;
+      }
+    }
+
+    try {
+      setCompleting(true);
+
+      if (authTab === "register") {
+        try {
+          await axios.post(`${API_URL}/createuser`, {
+            name: cleanName,
+            number: cleanPhone,
+            email: cleanEmail,
+            password: authPassword,
+          });
+        } catch (regErr) {
+          if (regErr.response?.status === 409) {
+            setAuthTab("login");
+            setAuthError(
+              "Este email ya tiene una cuenta registrada. Ingresá tu contraseña para iniciar sesión y ver tu resultado."
+            );
+            setCompleting(false);
+            return;
+          }
+          throw regErr;
+        }
+      }
+
+      const loginRes = await axios.post(`${API_URL}/login`, {
+        email: cleanEmail,
+        password: authPassword,
+      });
+
+      const newToken = loginRes.data?.token;
+      if (!newToken) {
+        throw new Error("No se recibió el token de sesión.");
+      }
+
+      localStorage.setItem("token", newToken);
+      if (setToken) setToken(newToken);
+
+      await finalizeDiagnostic(
+        {
+          name: authTab === "register" ? cleanName : undefined,
+          email: cleanEmail,
+          whatsapp: authTab === "register" ? cleanPhone : undefined,
+        },
+        newToken
+      );
+    } catch (err) {
+      const status = err.response?.status;
+      const rawMsg = typeof err.response?.data === "string"
+        ? err.response.data
+        : err.response?.data?.error || err.response?.data?.message;
+
+      if (status === 401) {
+        setAuthError("Email o contraseña incorrectos. Revisá tus datos e intentá nuevamente.");
+      } else {
+        setAuthError(rawMsg || err.message || "Ocurrió un error al autenticar. Intentá nuevamente.");
+      }
+      setCompleting(false);
+    }
   };
 
   const handleEnrollRecommended = (course) => {
@@ -583,9 +822,15 @@ export default function DiagnosticTest() {
                           </span>
                         </div>
                         <div>
-                          <p className="text-sm font-bold text-on-surface">
-                            Audio en inglés ({playbackRate === 0.85 ? "Velocidad lenta 0.85x" : "Velocidad natural"})
-                          </p>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="text-sm font-bold text-on-surface">
+                              Audio en inglés ({playbackRate === 0.85 ? "Velocidad lenta 0.85x" : "Velocidad natural"})
+                            </p>
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-primary-container/30 text-primary border border-primary/25">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                              Voz Neural HD
+                            </span>
+                          </div>
                           <p className="text-xs text-on-surface-variant">
                             Reproducciones restantes:{" "}
                             <span className="font-bold text-tertiary">
@@ -620,14 +865,16 @@ export default function DiagnosticTest() {
                       <button
                         type="button"
                         onClick={handlePlayAudio}
-                        disabled={!isSpeaking && playsUsed >= MAX_LISTENING_PLAYS}
+                        disabled={isLoadingAudio || (!isSpeaking && playsUsed >= MAX_LISTENING_PLAYS)}
                         className="px-5 py-2.5 rounded-full bg-primary-container hover:bg-primary-container/90 disabled:opacity-45 text-white text-xs sm:text-sm font-bold shadow-[0_0_20px_rgba(124,58,237,0.4)] transition-all flex items-center gap-2"
                       >
                         <span className="material-symbols-outlined text-[18px]">
-                          {isSpeaking ? "stop" : "play_arrow"}
+                          {isLoadingAudio ? "hourglass_top" : isSpeaking ? "stop" : "play_arrow"}
                         </span>
                         <span>
-                          {isSpeaking
+                          {isLoadingAudio
+                            ? "Preparando voz..."
+                            : isSpeaking
                             ? "Detener audio"
                             : playsUsed === 0
                             ? "Escuchar audio"
@@ -639,8 +886,9 @@ export default function DiagnosticTest() {
 
                       <button
                         type="button"
+                        disabled={isSpeaking || isLoadingAudio}
                         onClick={() => setPlaybackRate((r) => (r === 1.0 ? 0.85 : 1.0))}
-                        className={`px-4 py-2.5 rounded-full text-xs font-semibold border transition-all flex items-center gap-1.5 ${
+                        className={`px-4 py-2.5 rounded-full text-xs font-semibold border transition-all flex items-center gap-1.5 disabled:opacity-50 ${
                           playbackRate === 0.85
                             ? "bg-tertiary-container/40 text-tertiary border-tertiary/40"
                             : "bg-surface-container-low text-on-surface-variant border-white/10 hover:text-on-surface"
@@ -747,7 +995,7 @@ export default function DiagnosticTest() {
           )}
 
           {/* ============================================================== */}
-          {/* FASE 3: LEAD CAPTURE INTELIGENTE (SOLO SI NO ESTÁ LOGUEADO)    */}
+          {/* FASE 3: REGISTRO O LOGIN PARA VER RESULTADOS FINALES           */}
           {/* ============================================================== */}
           {phase === "lead" && (
             <motion.div
@@ -769,24 +1017,74 @@ export default function DiagnosticTest() {
                   ¡Listo! Ya calculamos tu nivel de inglés
                 </h2>
                 <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed">
-                  Ingresá tu nombre y email para ver tu diagnóstico completo, el desglose por habilidad, las explicaciones paso a paso y tu plan de estudio sugerido.
+                  Creá tu cuenta gratuita o iniciá sesión para ver tu diagnóstico completo, el desglose por habilidad, todas las indicaciones y tus cursos recomendados.
                 </p>
               </div>
 
-              <form onSubmit={handleLeadSubmit} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-bold text-on-surface-variant mb-1.5">
-                    Nombre y apellido *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={leadName}
-                    onChange={(e) => setLeadName(e.target.value)}
-                    placeholder="Ej: Sofía Martínez"
-                    className="w-full px-4 py-3 rounded-xl bg-surface-container border border-white/10 focus:border-primary focus:outline-none text-sm text-on-surface placeholder:text-outline"
-                  />
-                </div>
+              {/* Tabs Registro / Iniciar sesión */}
+              <div className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-surface-container border border-white/10">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthTab("register");
+                    setAuthError("");
+                  }}
+                  className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition-all ${
+                    authTab === "register"
+                      ? "bg-primary-container text-white shadow-[0_0_16px_rgba(124,58,237,0.35)]"
+                      : "text-on-surface-variant hover:text-on-surface"
+                  }`}
+                >
+                  Crear cuenta
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthTab("login");
+                    setAuthError("");
+                  }}
+                  className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition-all ${
+                    authTab === "login"
+                      ? "bg-primary-container text-white shadow-[0_0_16px_rgba(124,58,237,0.35)]"
+                      : "text-on-surface-variant hover:text-on-surface"
+                  }`}
+                >
+                  Ya tengo cuenta
+                </button>
+              </div>
+
+              <form onSubmit={handleAuthSubmit} className="space-y-4">
+                {authTab === "register" && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-on-surface-variant mb-1.5">
+                        Nombre y apellido *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={authName}
+                        onChange={(e) => setAuthName(e.target.value)}
+                        placeholder="Ej: Sofía Martínez"
+                        className="w-full px-4 py-3 rounded-xl bg-surface-container border border-white/10 focus:border-primary focus:outline-none text-sm text-on-surface placeholder:text-outline"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-on-surface-variant mb-1.5">
+                        WhatsApp / Teléfono *
+                      </label>
+                      <input
+                        type="tel"
+                        required
+                        value={authPhone}
+                        onChange={(e) => setAuthPhone(e.target.value)}
+                        placeholder="Ej: 3425123456"
+                        className="w-full px-4 py-3 rounded-xl bg-surface-container border border-white/10 focus:border-primary focus:outline-none text-sm text-on-surface placeholder:text-outline"
+                      />
+                    </div>
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-bold text-on-surface-variant mb-1.5">
@@ -795,8 +1093,8 @@ export default function DiagnosticTest() {
                   <input
                     type="email"
                     required
-                    value={leadEmail}
-                    onChange={(e) => setLeadEmail(e.target.value)}
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
                     placeholder="tuemail@ejemplo.com"
                     className="w-full px-4 py-3 rounded-xl bg-surface-container border border-white/10 focus:border-primary focus:outline-none text-sm text-on-surface placeholder:text-outline"
                   />
@@ -804,16 +1102,37 @@ export default function DiagnosticTest() {
 
                 <div>
                   <label className="block text-xs font-bold text-on-surface-variant mb-1.5">
-                    WhatsApp (opcional, para enviarte tips o asesorarte)
+                    Contraseña * {authTab === "register" && <span className="font-normal text-outline">(mínimo 6 caracteres)</span>}
                   </label>
-                  <input
-                    type="tel"
-                    value={leadWhatsapp}
-                    onChange={(e) => setLeadWhatsapp(e.target.value)}
-                    placeholder="Ej: +54 9 342 ..."
-                    className="w-full px-4 py-3 rounded-xl bg-surface-container border border-white/10 focus:border-primary focus:outline-none text-sm text-on-surface placeholder:text-outline"
-                  />
+                  <div className="relative">
+                    <input
+                      type={showAuthPassword ? "text" : "password"}
+                      required
+                      minLength={authTab === "register" ? 6 : undefined}
+                      value={authPassword}
+                      onChange={(e) => setAuthPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full px-4 py-3 pr-12 rounded-xl bg-surface-container border border-white/10 focus:border-primary focus:outline-none text-sm text-on-surface placeholder:text-outline"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAuthPassword((v) => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-on-surface-variant hover:text-on-surface"
+                      tabIndex={-1}
+                    >
+                      <span className="material-symbols-outlined text-[20px]">
+                        {showAuthPassword ? "visibility_off" : "visibility"}
+                      </span>
+                    </button>
+                  </div>
                 </div>
+
+                {authError && (
+                  <div className="rounded-xl bg-red-500/10 border border-red-400/30 px-4 py-3 text-xs font-semibold text-red-200 flex items-start gap-2">
+                    <span className="material-symbols-outlined text-[18px] text-red-400 shrink-0">error</span>
+                    <span>{authError}</span>
+                  </div>
+                )}
 
                 <button
                   type="submit"
@@ -823,7 +1142,15 @@ export default function DiagnosticTest() {
                   <span className="material-symbols-outlined text-[20px]">
                     {completing ? "hourglass_top" : "insights"}
                   </span>
-                  <span>{completing ? "Generando reporte..." : "Ver Mi Diagnóstico Completo"}</span>
+                  <span>
+                    {completing
+                      ? authTab === "register"
+                        ? "Creando cuenta y generando diagnóstico..."
+                        : "Iniciando sesión y generando diagnóstico..."
+                      : authTab === "register"
+                      ? "Registrarme y Ver Mi Diagnóstico"
+                      : "Iniciar Sesión y Ver Mi Diagnóstico"}
+                  </span>
                 </button>
               </form>
             </motion.div>
@@ -935,86 +1262,192 @@ export default function DiagnosticTest() {
                 </div>
               </div>
 
-              {/* Tarjeta de Recomendación de Curso (CTA principal) */}
-              {report.recommendedCourse && (
-                <div className="rounded-3xl bg-gradient-to-r from-primary-container/25 via-surface-container to-secondary-container/25 border border-primary/35 p-6 sm:p-8 shadow-2xl">
-                  <div className="flex flex-col lg:flex-row items-center gap-6">
-                    {report.recommendedCourse.coverImage && !courseImgFailed ? (
-                      <img
-                        src={report.recommendedCourse.coverImage}
-                        alt={report.recommendedCourse.nombre}
-                        onError={() => setCourseImgFailed(true)}
-                        className="w-full lg:w-56 h-44 object-cover rounded-2xl border border-white/10 shrink-0"
-                      />
-                    ) : (
-                      <div className="w-full lg:w-56 h-44 rounded-2xl bg-gradient-to-br from-primary-container/30 via-surface-container-high to-secondary-container/30 border border-white/10 flex flex-col items-center justify-center text-primary shrink-0">
-                        <span className="material-symbols-outlined text-[48px]">auto_stories</span>
-                        <span className="text-xs font-bold mt-2 text-on-surface">{report.finalCefrLevel} • Ruta Ideal</span>
+              {/* Tarjetas de Recomendación por Tipo de Curso (uno de cada tipo) */}
+              {(() => {
+                const recommendedCourses =
+                  Array.isArray(report.recommendedCourses) && report.recommendedCourses.length > 0
+                    ? report.recommendedCourses
+                    : report.recommendedCourse
+                    ? [report.recommendedCourse]
+                    : [];
+
+                if (recommendedCourses.length === 0) return null;
+
+                const isSingle = recommendedCourses.length === 1;
+                const gridClass = isSingle
+                  ? "grid-cols-1"
+                  : recommendedCourses.length === 2
+                  ? "grid-cols-1 md:grid-cols-2"
+                  : "grid-cols-1 md:grid-cols-3";
+
+                return (
+                  <div className="rounded-3xl bg-gradient-to-br from-primary-container/20 via-surface-container to-secondary-container/20 border border-primary/35 p-6 sm:p-8 shadow-2xl space-y-6">
+                    <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                      <div className="space-y-1.5">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary-container text-white text-[11px] font-bold uppercase tracking-wider">
+                          <span className="material-symbols-outlined text-[14px]">star</span>
+                          {isSingle
+                            ? `Curso Recomendado para tu Nivel ${report.finalCefrLevel}`
+                            : `Recomendaciones para tu Nivel ${report.finalCefrLevel}`}
+                        </span>
+                        <h2 className="text-xl sm:text-2xl font-extrabold text-on-surface">
+                          {isSingle
+                            ? "Tu próximo paso recomendado"
+                            : "Elegí tu próximo curso según tu objetivo"}
+                        </h2>
+                        <p className="text-xs sm:text-sm text-on-surface-variant">
+                          {isSingle
+                            ? "Seleccionamos el curso que mejor se adapta a tu diagnóstico."
+                            : "Seleccionamos una opción ideal de cada tipo de material para que puedas adquirir la que mejor se adapte a vos."}
+                        </p>
                       </div>
-                    )}
 
-                    <div className="flex-1 space-y-3 text-center lg:text-left">
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-primary-container text-white text-[11px] font-bold uppercase tracking-wider">
-                        <span className="material-symbols-outlined text-[14px]">star</span>
-                        Curso Recomendado para tu Nivel {report.finalCefrLevel}
-                      </span>
-
-                      <h2 className="text-xl sm:text-2xl font-extrabold text-on-surface">
-                        {report.recommendedCourse.nombre}
-                      </h2>
-
-                      {report.recommendedCourse.recommendationReason && (
-                        <p className="text-xs font-semibold text-tertiary">
-                          {report.recommendedCourse.recommendationReason}
-                        </p>
-                      )}
-
-                      <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed line-clamp-3">
-                        {report.recommendedCourse.descripcion}
-                      </p>
-
-                      {Number(report.recommendedCourse.precioVenta) > 0 && (
-                        <p className="text-lg font-extrabold text-on-surface">
-                          ${Number(report.recommendedCourse.precioVenta).toLocaleString("en-US")}{" "}
-                          <span className="text-xs font-normal text-outline">USD</span>
-                        </p>
-                      )}
-
-                      <div className="pt-2 flex flex-col sm:flex-row items-center gap-3">
-                        <button
-                          type="button"
-                          onClick={() => navigate(`/product/${report.recommendedCourse.id}`)}
-                          className="w-full sm:w-auto px-7 py-3.5 rounded-full bg-gradient-to-r from-primary-container to-secondary-container hover:opacity-95 text-white text-xs sm:text-sm font-bold shadow-[0_0_24px_rgba(124,58,237,0.45)] transition-all flex items-center justify-center gap-2"
-                        >
-                          <span>Ver Curso e Inscribirme</span>
-                          <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
-                        </button>
-
-                        {Number(report.recommendedCourse.precioVenta) > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => handleEnrollRecommended(report.recommendedCourse)}
-                            className="w-full sm:w-auto px-5 py-3.5 rounded-full bg-surface-container-high hover:bg-surface-bright text-on-surface text-xs sm:text-sm font-bold border border-white/10 transition-all flex items-center justify-center gap-2"
-                          >
-                            <span className="material-symbols-outlined text-[18px]">shopping_bag</span>
-                            <span>Agregar al Carrito</span>
-                          </button>
-                        )}
-
+                      {report.whatsappUrl && (
                         <a
                           href={report.whatsappUrl}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="w-full sm:w-auto px-6 py-3.5 rounded-full bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 text-xs sm:text-sm font-bold border border-emerald-400/30 transition-all flex items-center justify-center gap-2"
+                          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-full bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 text-xs font-bold border border-emerald-400/30 transition-all shrink-0"
                         >
-                          <i className="fa-brands fa-whatsapp text-base"></i>
-                          <span>Consultar por WhatsApp</span>
+                          <i className="fa-brands fa-whatsapp text-sm"></i>
+                          <span>Asesoramiento por WhatsApp</span>
                         </a>
-                      </div>
+                      )}
+                    </div>
+
+                    <div className={`grid ${gridClass} gap-5`}>
+                      {recommendedCourses.map((course) => {
+                        const typeKey = String(course.audience || "estudiantes").toLowerCase();
+                        const typeStyle = COURSE_TYPE_STYLES[typeKey] || {
+                          label: course.audienceLabel || "Curso Recomendado",
+                          icon: "auto_stories",
+                          badgeClass: "bg-primary-container/25 text-primary border-primary/35",
+                        };
+                        const imgBroken = Boolean(failedCourseImgs[course.id]);
+                        const courseWaUrl = buildCourseWhatsappUrl(
+                          course,
+                          report.finalCefrLevel,
+                          report.cefrProfile?.name
+                        );
+
+                        return (
+                          <div
+                            key={`${typeKey}-${course.id}`}
+                            className={`rounded-2xl bg-surface-container-low/95 border border-white/10 hover:border-primary/40 transition-all overflow-hidden flex ${
+                              isSingle ? "flex-col lg:flex-row items-center gap-6 p-5" : "flex-col"
+                            }`}
+                          >
+                            {course.coverImage && !imgBroken ? (
+                              <img
+                                src={course.coverImage}
+                                alt={course.nombre}
+                                onError={() =>
+                                  setFailedCourseImgs((prev) => ({ ...prev, [course.id]: true }))
+                                }
+                                className={
+                                  isSingle
+                                    ? "w-full lg:w-56 h-44 object-cover rounded-xl border border-white/10 shrink-0"
+                                    : "w-full h-40 object-cover border-b border-white/10 shrink-0"
+                                }
+                              />
+                            ) : (
+                              <div
+                                className={
+                                  isSingle
+                                    ? "w-full lg:w-56 h-44 rounded-xl bg-gradient-to-br from-primary-container/30 via-surface-container-high to-secondary-container/30 border border-white/10 flex flex-col items-center justify-center text-primary shrink-0"
+                                    : "w-full h-40 bg-gradient-to-br from-primary-container/30 via-surface-container-high to-secondary-container/30 border-b border-white/10 flex flex-col items-center justify-center text-primary shrink-0"
+                                }
+                              >
+                                <span className="material-symbols-outlined text-[42px]">
+                                  {typeStyle.icon}
+                                </span>
+                                <span className="text-[11px] font-bold mt-1.5 text-on-surface">
+                                  {report.finalCefrLevel} • {course.audienceLabel || typeStyle.label}
+                                </span>
+                              </div>
+                            )}
+
+                            <div className={`flex-1 flex flex-col justify-between gap-3 ${isSingle ? "text-center lg:text-left" : "p-5"}`}>
+                              <div className="space-y-2">
+                                <div className={`flex flex-wrap items-center gap-1.5 ${isSingle ? "justify-center lg:justify-start" : ""}`}>
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${typeStyle.badgeClass}`}
+                                  >
+                                    <span className="material-symbols-outlined text-[13px]">
+                                      {typeStyle.icon}
+                                    </span>
+                                    <span>{course.audienceLabel || typeStyle.label}</span>
+                                  </span>
+                                  {course.subcategoria && (
+                                    <span className="px-2 py-0.5 rounded-full bg-surface-container-high text-on-surface-variant text-[10px] font-semibold border border-white/5 line-clamp-1">
+                                      {course.subcategoria}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <h3 className="text-base sm:text-lg font-extrabold text-on-surface leading-snug">
+                                  {course.nombre}
+                                </h3>
+
+                                {course.recommendationReason && (
+                                  <p className="text-xs font-semibold text-tertiary leading-relaxed">
+                                    {course.recommendationReason}
+                                  </p>
+                                )}
+
+                                <p className="text-xs text-on-surface-variant leading-relaxed line-clamp-3">
+                                  {course.descripcion}
+                                </p>
+                              </div>
+
+                              <div className="space-y-2.5 pt-1">
+                                {Number(course.precioVenta) > 0 && (
+                                  <p className="text-base font-extrabold text-on-surface">
+                                    ${Number(course.precioVenta).toLocaleString("en-US")}{" "}
+                                    <span className="text-xs font-normal text-outline">USD</span>
+                                  </p>
+                                )}
+
+                                <div className={isSingle ? "flex flex-col sm:flex-row items-center gap-2.5" : "flex flex-col gap-2"}>
+                                  <button
+                                    type="button"
+                                    onClick={() => navigate(`/product/${course.id}`)}
+                                    className="w-full px-4 py-2.5 rounded-full bg-gradient-to-r from-primary-container to-secondary-container hover:opacity-95 text-white text-xs font-bold shadow-[0_0_20px_rgba(124,58,237,0.35)] transition-all flex items-center justify-center gap-1.5"
+                                  >
+                                    <span>Ver Curso e Inscribirme</span>
+                                    <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
+                                  </button>
+
+                                  {Number(course.precioVenta) > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleEnrollRecommended(course)}
+                                      className="w-full px-4 py-2.5 rounded-full bg-surface-container-high hover:bg-surface-bright text-on-surface text-xs font-bold border border-white/10 transition-all flex items-center justify-center gap-1.5"
+                                    >
+                                      <span className="material-symbols-outlined text-[16px]">shopping_bag</span>
+                                      <span>Agregar al Carrito</span>
+                                    </button>
+                                  )}
+
+                                  <a
+                                    href={courseWaUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="w-full px-4 py-2 rounded-full bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-300 text-[11px] font-bold border border-emerald-400/25 transition-all flex items-center justify-center gap-1.5"
+                                  >
+                                    <i className="fa-brands fa-whatsapp text-sm"></i>
+                                    <span>Consultar por WhatsApp</span>
+                                  </a>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Acordeón didáctico: Revisá tus oportunidades de mejora */}
               <div className="rounded-3xl bg-surface-container-low/95 border border-white/5 p-6 sm:p-8 shadow-xl space-y-5">

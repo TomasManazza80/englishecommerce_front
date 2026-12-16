@@ -68,7 +68,9 @@ export default function AdminDiagnosticLeads() {
       return (
         String(item.leadName || "").toLowerCase().includes(q) ||
         String(item.leadEmail || "").toLowerCase().includes(q) ||
-        String(item.recommendedCourse?.nombre || "").toLowerCase().includes(q)
+        String(item.recommendedCourse?.nombre || "").toLowerCase().includes(q) ||
+        (Array.isArray(item.recommendedCourses) &&
+          item.recommendedCourses.some((c) => String(c.nombre || "").toLowerCase().includes(q)))
       );
     });
   }, [attempts, searchTerm, levelFilter, statusFilter]);
@@ -191,7 +193,7 @@ export default function AdminDiagnosticLeads() {
                   <th className="py-3 px-4">Lead / Visitante</th>
                   <th className="py-3 px-4">Nivel MCER</th>
                   <th className="py-3 px-4">Desempeño</th>
-                  <th className="py-3 px-4">Curso Recomendado</th>
+                  <th className="py-3 px-4">Cursos Recomendados</th>
                   <th className="py-3 px-4">Estado</th>
                   <th className="py-3 px-4">Fecha</th>
                   <th className="py-3 px-4 text-right">Contacto</th>
@@ -202,10 +204,18 @@ export default function AdminDiagnosticLeads() {
                   const badgeClass =
                     LEVEL_BADGE_STYLES[item.finalCefrLevel] || LEVEL_BADGE_STYLES.B1;
                   const waClean = String(item.leadWhatsapp || "").replace(/\D/g, "");
+                  const recCourses =
+                    Array.isArray(item.recommendedCourses) && item.recommendedCourses.length > 0
+                      ? item.recommendedCourses
+                      : item.recommendedCourse
+                      ? [item.recommendedCourse]
+                      : [];
+                  const waCourseSummary =
+                    recCourses.length > 0
+                      ? recCourses.map((c) => c.nombre).join(", ")
+                      : "nuestros cursos";
                   const waMessage = encodeURIComponent(
-                    `Hola ${item.leadName || ""}! Vi tu resultado ${item.finalCefrLevel} en el test de inglés de English Bloom y quería asesorarte sobre ${
-                      item.recommendedCourse?.nombre || "nuestros cursos"
-                    }.`
+                    `Hola ${item.leadName || ""}! Vi tu resultado ${item.finalCefrLevel} en el test de inglés de English Bloom y quería asesorarte sobre ${waCourseSummary}.`
                   );
 
                   return (
@@ -250,10 +260,25 @@ export default function AdminDiagnosticLeads() {
                         )}
                       </td>
 
-                      <td className="py-3.5 px-4 max-w-[220px]">
-                        <span className="font-medium text-neutral-800 line-clamp-2">
-                          {item.recommendedCourse?.nombre || "Sin curso asignado"}
-                        </span>
+                      <td className="py-3.5 px-4 max-w-[260px]">
+                        {recCourses.length > 0 ? (
+                          <div className="space-y-1">
+                            {recCourses.map((course, idx) => (
+                              <div key={`${item.id}-rec-${course.id || idx}`} className="flex items-start gap-1.5">
+                                {course.audienceLabel && (
+                                  <span className="px-1.5 py-0.5 rounded bg-violet-50 text-violet-700 border border-violet-200 text-[10px] font-semibold shrink-0">
+                                    {course.audienceLabel}
+                                  </span>
+                                )}
+                                <span className="font-medium text-neutral-800 line-clamp-1">
+                                  {course.nombre}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="font-medium text-neutral-400">Sin curso asignado</span>
+                        )}
                       </td>
 
                       <td className="py-3.5 px-4">
