@@ -1,3 +1,5 @@
+import { canDownloadFile } from "./mapPrintPolicy";
+
 /**
  * Helpers compartidos para detección de tipos, permisos de descarga y descarga
  * segura de archivos de cursos (`archivosInfoproducto`).
@@ -107,9 +109,10 @@ export const getDefaultAllowDownload = (fileName = "", mime = "") => {
   return isWordFile({ name: fileName, fileType: mime });
 };
 
-export const downloadCourseFile = async (e, file) => {
+export const downloadCourseFile = async (e, file, course = null) => {
   if (e) e.stopPropagation();
-  if (!isFileDownloadAllowed(file) || !file?.url) return;
+  const allowed = course ? canDownloadFile(file, course) : isFileDownloadAllowed(file);
+  if (!allowed || !file?.url) return;
 
   const fallbackName = file.name || file.nombre || "Material_Curso";
 

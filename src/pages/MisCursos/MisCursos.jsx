@@ -30,7 +30,8 @@ import {
   getFilePermissionBadgeMeta,
   canViewFile,
   canPrintFile,
-  getSafeWebPreviewUrl
+  getSafeWebPreviewUrl,
+  stripAttachmentParams
 } from "../../utils/mapPrintPolicy";
 import { resolveCourseScenarios } from "../../utils/courseQuestions";
 import { useTutorSpeech } from "../../hooks/useTutorSpeech";
@@ -2032,7 +2033,7 @@ export default function MisCursos({
                               {canDownload && (
                                 <button
                                   type="button"
-                                  onClick={(e) => downloadCourseFile(e, archivo)}
+                                  onClick={(e) => downloadCourseFile(e, archivo, selectedCourse)}
                                   title="Descargar archivo"
                                   className="px-2.5 py-1 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold flex items-center gap-1 transition-colors"
                                 >
@@ -2122,7 +2123,7 @@ export default function MisCursos({
                             {canDownload && (
                               <button
                                 type="button"
-                                onClick={(e) => downloadCourseFile(e, selectedFile)}
+                                onClick={(e) => downloadCourseFile(e, selectedFile, selectedCourse)}
                                 className="px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg transition-all"
                               >
                                 <span className="material-symbols-outlined text-[16px]">download</span>
@@ -2149,7 +2150,7 @@ export default function MisCursos({
                             }`}
                           >
                             <video
-                              src={selectedFile.url}
+                              src={stripAttachmentParams(selectedFile.url)}
                               controls
                               controlsList={canDownload ? undefined : "nodownload noremoteplayback"}
                               disablePictureInPicture={!canDownload}
@@ -2168,7 +2169,7 @@ export default function MisCursos({
                               {canDownload ? (
                                 <button
                                   type="button"
-                                  onClick={(e) => downloadCourseFile(e, selectedFile)}
+                                  onClick={(e) => downloadCourseFile(e, selectedFile, selectedCourse)}
                                   className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-[11px] font-bold text-emerald-300 transition-colors"
                                 >
                                   <span className="material-symbols-outlined text-[14px]">download</span>
@@ -2207,7 +2208,8 @@ export default function MisCursos({
                     })()
                   ) : viewFormat === "embed" && selectedFile?.url ? (
                      (() => {
-                       const url = selectedFile.url;
+                       const rawUrl = selectedFile.url;
+                       const url = stripAttachmentParams(rawUrl);
                        const {
                          allowView: canView,
                          allowDownload: canDownload,
@@ -2218,7 +2220,8 @@ export default function MisCursos({
                        const isAud = isAudioFile(selectedFile);
                        const isOffice = isOfficeFile(selectedFile);
                        const safeOfficeUrl = isOffice ? getSafeWebPreviewUrl(selectedFile, API_URL) : null;
-                       const isData = url.startsWith("data:");
+                       const safeWebPreviewUrl = !isOffice ? getSafeWebPreviewUrl(selectedFile, API_URL) : null;
+                       const isData = rawUrl.startsWith("data:");
                        let content;
                        if (!canView) {
                          content = (
@@ -2234,7 +2237,7 @@ export default function MisCursos({
                                {canDownload && (
                                  <button
                                    type="button"
-                                   onClick={(e) => downloadCourseFile(e, selectedFile)}
+                                   onClick={(e) => downloadCourseFile(e, selectedFile, selectedCourse)}
                                    className="px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg transition-all"
                                  >
                                    <span className="material-symbols-outlined text-[16px]">download</span>
@@ -2290,6 +2293,9 @@ export default function MisCursos({
                              allowDownload={canDownload}
                              allowPrint={canPrint}
                              onPrint={(e) => handlePrintCourseFile(e, selectedFile)}
+                             onDownload={(e) => downloadCourseFile(e, selectedFile, selectedCourse)}
+                             apiUrl={API_URL}
+                             courseId={selectedCourse?.id}
                              isExpanded={isViewerExpanded}
                            />
                          );
@@ -2300,11 +2306,7 @@ export default function MisCursos({
                                src={safeOfficeUrl}
                                className="w-full h-full border-0"
                                title={selectedFile.name || selectedFile.nombre}
-                               sandbox={
-                                 canDownload
-                                   ? "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
-                                   : "allow-scripts allow-same-origin allow-forms"
-                               }
+                               sandbox="allow-scripts allow-same-origin allow-forms"
                              />
                              {!canDownload && (
                                <>
@@ -2323,13 +2325,14 @@ export default function MisCursos({
                              )}
                            </div>
                          );
-                       } else if (!isOffice && !isData && getSafeWebPreviewUrl(selectedFile, API_URL)) {
+                       } else if (!isOffice && !isData && safeWebPreviewUrl) {
                          content = (
                            <div className="relative w-full h-full rounded-2xl overflow-hidden border border-white/5 bg-white">
                              <iframe
-                               src={url}
+                               src={safeWebPreviewUrl}
                                className="w-full h-full border-0"
                                title={selectedFile.name || selectedFile.nombre}
+                               sandbox="allow-scripts allow-same-origin"
                              />
                            </div>
                          );
@@ -2346,7 +2349,7 @@ export default function MisCursos({
                                {canDownload && (
                                  <button
                                    type="button"
-                                   onClick={(e) => downloadCourseFile(e, selectedFile)}
+                                   onClick={(e) => downloadCourseFile(e, selectedFile, selectedCourse)}
                                    className="px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 shadow-lg transition-all"
                                  >
                                    <span className="material-symbols-outlined text-[16px]">download</span>
@@ -2386,7 +2389,7 @@ export default function MisCursos({
                                {canDownload && (
                                  <button
                                    type="button"
-                                   onClick={(e) => downloadCourseFile(e, selectedFile)}
+                                   onClick={(e) => downloadCourseFile(e, selectedFile, selectedCourse)}
                                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-[11px] font-bold text-emerald-300 transition-colors"
                                  >
                                    <span className="material-symbols-outlined text-[14px]">download</span>

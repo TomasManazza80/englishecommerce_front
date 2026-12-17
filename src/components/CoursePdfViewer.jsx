@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
+import { stripAttachmentParams } from "../utils/mapPrintPolicy";
 
 /**
  * Renderiza una página individual de un documento PDF con dimensiones exactas
@@ -152,6 +153,9 @@ export default function CoursePdfViewer({
   allowDownload = false,
   allowPrint = false,
   onPrint = null,
+  onDownload = null,
+  apiUrl = "",
+  courseId = null,
   isExpanded = false
 }) {
   const scrollViewportRef = useRef(null);
@@ -163,7 +167,7 @@ export default function CoursePdfViewer({
   const [zoom, setZoom] = useState(100);
   const [containerWidth, setContainerWidth] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [fallbackIframe, setFallbackIframe] = useState(false);
+  const [previewError, setPreviewError] = useState(false);
 
   const registerPageRef = useCallback((pageNum, node) => {
     if (node) {
@@ -196,9 +200,9 @@ export default function CoursePdfViewer({
       if (observer) observer.disconnect();
       window.removeEventListener("resize", updateWidth);
     };
-  }, [isExpanded, fallbackIframe, loading]);
+  }, [isExpanded, previewError, loading]);
 
-  // Cargar documento PDF con pdfjs-dist
+  // Cargar documento PDF con pdfjs-dist (sin descargas automáticas ni iframes con raw URL)
   useEffect(() => {
     if (!url) return;
 
@@ -207,7 +211,7 @@ export default function CoursePdfViewer({
     let loadedDoc = null;
 
     setLoading(true);
-    setFallbackIframe(false);
+    setPreviewError(false);
     setPdfDoc(null);
     setNumPages(0);
     setActivePage(1);
@@ -222,12 +226,36 @@ export default function CoursePdfViewer({
           pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
         }
 
-        loadingTask = pdfjsLib.getDocument({
-          url,
-          withCredentials: false
-        });
+        const cleanUrl = stripAttachmentParams(url);
+        const isInlineSource = cleanUrl.startsWith("data:") || cleanUrl.startsWith("blob:");
+        const proxyUrl =
+          !isInlineSource && apiUrl
+            ? `${String(apiUrl).replace(/\/$/, "")}/api/auth/imagekit/print-proxy?url=${encodeURIComponent(
+                cleanUrl
+              )}&mode=view${courseId ? `&courseId=${encodeURIComponent(courseId)}` : ""}`
+            : null;
 
-        loadedDoc = await loadingTask.promise;
+        try {
+          loadingTask = pdfjsLib.getDocument({
+            url: cleanUrl,
+            withCredentials: false
+          });
+          loadedDoc = await loadingTask.promise;
+        } catch (directErr) {
+          if (cancelled) return;
+          if (loadingTask) {
+            loadingTask.destroy().catch(() => {});
+            loadingTask = null;
+          }
+          if (!proxyUrl) throw directErr;
+
+          loadingTask = pdfjsLib.getDocument({
+            url: proxyUrl,
+            withCredentials: false
+          });
+          loadedDoc = await loadingTask.promise;
+        }
+
         if (cancelled) {
           loadedDoc.destroy().catch(() => {});
           return;
@@ -238,8 +266,8 @@ export default function CoursePdfViewer({
         setLoading(false);
       } catch (err) {
         if (cancelled) return;
-        console.warn("[CoursePdfViewer] No se pudo cargar PDF vía PDF.js, usando visor fallback:", err);
-        setFallbackIframe(true);
+        console.warn("[CoursePdfViewer] No se pudo cargar PDF vía PDF.js:", err);
+        setPreviewError(true);
         setLoading(false);
       }
     };
@@ -255,7 +283,7 @@ export default function CoursePdfViewer({
         loadedDoc.destroy().catch(() => {});
       }
     };
-  }, [url]);
+  }, [url, apiUrl, courseId]);
 
   const handleScroll = () => {
     const viewport = scrollViewportRef.current;
@@ -286,20 +314,50 @@ export default function CoursePdfViewer({
     }
   };
 
-  if (fallbackIframe) {
-    const iframeSrc = allowDownload
-      ? url
-      : `${url}#toolbar=0&navpanes=0&scrollbar=1&view=FitH`;
-
+  if (previewError) {
     return (
-      <div className="relative w-full h-full rounded-2xl overflow-hidden border border-white/10 bg-white">
-        <iframe src={iframeSrc} className="w-full h-full border-0" title={fileName} />
-        {!allowDownload && (
-          <div
-            onContextMenu={(e) => e.preventDefault()}
-            className="absolute top-0 left-0 right-4 h-11 z-20 bg-transparent"
-          />
-        )}
+      <div
+        aria-label={fileName}
+        data-allow-download={String(Boolean(allowDownload))}
+        data-allow-print={String(Boolean(allowPrint))}
+        onContextMenu={(e) => {
+          if (!allowDownload) e.preventDefault();
+        }}
+        className="w-full h-full flex flex-col items-center justify-center gap-4 text-center p-6 rounded-2xl border border-white/10 bg-[#120d20] text-on-surface-variant"
+      >
+        <span className="material-symbols-outlined text-[42px] text-primary">picture_as_pdf</span>
+        <div className="space-y-1 max-w-md">
+          <h3 className="text-sm sm:text-base font-bold text-white">
+            No se pudo mostrar la vista previa web de este PDF
+          </h3>
+          <p className="text-xs text-on-surface-variant">
+            {allowDownload
+              ? "Para evitar descargas automáticas, el archivo no se descarga solo. Si lo deseas, puedes descargarlo manualmente."
+              : "La vista previa directa falló y el administrador mantiene deshabilitada la descarga de este archivo."}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          {allowDownload && typeof onDownload === "function" && (
+            <button
+              type="button"
+              onClick={(e) => onDownload(e)}
+              className="px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-2 shadow-lg transition-all"
+            >
+              <span className="material-symbols-outlined text-[16px]">download</span>
+              <span>Descargar PDF</span>
+            </button>
+          )}
+          {allowPrint && typeof onPrint === "function" && (
+            <button
+              type="button"
+              onClick={(e) => onPrint(e)}
+              className="px-5 py-2.5 rounded-full bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold inline-flex items-center gap-2 shadow-lg transition-all"
+            >
+              <span className="material-symbols-outlined text-[16px]">print</span>
+              <span>Imprimir</span>
+            </button>
+          )}
+        </div>
       </div>
     );
   }

@@ -4,8 +4,10 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { BrowserRouter } from "react-router-dom";
 import axios from "axios";
 import MisCursos from "../pages/MisCursos/MisCursos";
+import CoursePdfViewer from "../components/CoursePdfViewer";
 import authContext from "../store/store";
 import { isFileDownloadAllowed, getDefaultAllowDownload } from "../utils/courseFileUtils";
+import { getSafeWebPreviewUrl } from "../utils/mapPrintPolicy";
 
 vi.mock("axios");
 
@@ -171,8 +173,175 @@ describe("MisCursos PDF viewer and per-file download permissions", () => {
     // Switch to Slides_Class.pptx (allowDownload: true)
     fireEvent.click(screen.getByText("Slides_Class.pptx"));
     await waitFor(() => {
-      expect(screen.getByTitle("Slides_Class.pptx")).toBeInTheDocument();
+      const slidesIframe = screen.getByTitle("Slides_Class.pptx");
+      expect(slidesIframe).toBeInTheDocument();
+      expect(slidesIframe.getAttribute("sandbox")).not.toContain("allow-downloads");
+      expect(slidesIframe.getAttribute("sandbox")).not.toContain("allow-popups");
       expect(screen.getByText("Archivo Habilitado para Descarga")).toBeInTheDocument();
     });
+  });
+
+  it("never downloads files automatically on course open, and downloads only on explicit user click when admin enabled allowDownload", async () => {
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const originalFetch = global.fetch;
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      blob: () => Promise.resolve(new Blob(["file-bytes"], { type: "application/pdf" }))
+    });
+    const originalCreateObjectUrl = URL.createObjectURL;
+    const originalRevokeObjectUrl = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:manual-download");
+    URL.revokeObjectURL = vi.fn();
+
+    const downloadableCourse = {
+      id: 77,
+      nombre: "Business Writing",
+      descripcion: "Writable docs",
+      archivos: [
+        {
+          name: "Workbook.pdf",
+          fileType: "application/pdf",
+          size: "1.00 MB",
+          url: "https://ik.imagekit.io/demo/workbook.pdf?ik-attachment=true",
+          allowView: true,
+          allowDownload: true
+        },
+        {
+          name: "Template.docx",
+          fileType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          size: "0.50 MB",
+          url: "https://ik.imagekit.io/demo/template.docx?ik-attachment=true",
+          allowView: true,
+          allowDownload: true
+        }
+      ]
+    };
+
+    axios.get.mockImplementation((url) => {
+      if (url.includes("/api/admin/student-access/status/")) {
+        return Promise.resolve({ data: { hasAccess: true } });
+      }
+      if (url.includes("/api/users/infoproducts/")) {
+        return Promise.resolve({ data: [downloadableCourse] });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    try {
+      renderViewer();
+
+      await waitFor(() => {
+        expect(screen.getByText("Business Writing")).toBeInTheDocument();
+      });
+
+      // Enter the course
+      fireEvent.click(screen.getByText("Business Writing"));
+
+      await waitFor(() => {
+        expect(screen.getByText("3 páginas")).toBeInTheDocument();
+      });
+
+      // Entering the course must NOT trigger any automatic download
+      expect(anchorClickSpy).not.toHaveBeenCalled();
+      expect(global.fetch).not.toHaveBeenCalled();
+
+      // Switch to Word file (allowDownload=true): preview iframe must still block auto-downloads
+      fireEvent.click(screen.getByText("Template.docx"));
+      await waitFor(() => {
+        const docxIframe = screen.getByTitle("Template.docx");
+        expect(docxIframe).toBeInTheDocument();
+        expect(docxIframe.getAttribute("sandbox")).not.toContain("allow-downloads");
+        expect(docxIframe.getAttribute("sandbox")).not.toContain("allow-popups");
+      });
+      expect(anchorClickSpy).not.toHaveBeenCalled();
+      expect(global.fetch).not.toHaveBeenCalled();
+
+      // Only an explicit click on Descargar triggers download
+      const downloadButtons = screen.getAllByRole("button", { name: /Descargar/i });
+      fireEvent.click(downloadButtons[0]);
+
+      await waitFor(() => {
+        expect(global.fetch).toHaveBeenCalledWith("https://ik.imagekit.io/demo/workbook.pdf?ik-attachment=true");
+        expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      anchorClickSpy.mockRestore();
+      global.fetch = originalFetch;
+      URL.createObjectURL = originalCreateObjectUrl;
+      URL.revokeObjectURL = originalRevokeObjectUrl;
+    }
+  });
+
+  it("retries PDF loading via print-proxy when direct CORS fails and never renders a raw auto-downloading iframe", async () => {
+    const pdfjsLib = await import("pdfjs-dist");
+
+    // 1) Direct URL fails, proxy succeeds
+    pdfjsLib.getDocument
+      .mockImplementationOnce(() => ({
+        promise: Promise.reject(new Error("CORS blocked")),
+        destroy: vi.fn(async () => {})
+      }))
+      .mockImplementationOnce(() => ({
+        promise: Promise.resolve(mockPdfDoc),
+        destroy: vi.fn(async () => {})
+      }));
+
+    const { rerender, container } = render(
+      <CoursePdfViewer
+        url="https://ik.imagekit.io/demo/guide.pdf?ik-attachment=true"
+        fileName="guide.pdf"
+        apiUrl="https://api.bloom.test"
+        courseId={42}
+        allowDownload={false}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("3 páginas")).toBeInTheDocument();
+    });
+
+    expect(pdfjsLib.getDocument).toHaveBeenNthCalledWith(1, {
+      url: "https://ik.imagekit.io/demo/guide.pdf",
+      withCredentials: false
+    });
+    expect(pdfjsLib.getDocument).toHaveBeenNthCalledWith(2, {
+      url: "https://api.bloom.test/api/auth/imagekit/print-proxy?url=https%3A%2F%2Fik.imagekit.io%2Fdemo%2Fguide.pdf&mode=view&courseId=42",
+      withCredentials: false
+    });
+    expect(container.querySelector("iframe")).toBeNull();
+
+    // 2) Both direct and proxy fail -> no raw iframe, no auto-download, manual download only if allowDownload=true
+    pdfjsLib.getDocument.mockImplementation(() => ({
+      promise: Promise.reject(new Error("Network down")),
+      destroy: vi.fn(async () => {})
+    }));
+
+    const onDownload = vi.fn();
+    rerender(
+      <CoursePdfViewer
+        url="https://ik.imagekit.io/demo/broken.pdf?ik-attachment=true"
+        fileName="broken.pdf"
+        apiUrl="https://api.bloom.test"
+        allowDownload={true}
+        onDownload={onDownload}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/No se pudo mostrar la vista previa web de este PDF/i)).toBeInTheDocument();
+    });
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(onDownload).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /Descargar PDF/i }));
+    expect(onDownload).toHaveBeenCalledTimes(1);
+
+    // Unsupported Office formats like .rtf/.odt must not be embedded in Office viewer
+    expect(
+      getSafeWebPreviewUrl({ name: "notes.rtf", url: "https://ik.imagekit.io/demo/notes.rtf" }, "https://api.bloom.test")
+    ).toBeNull();
+    expect(
+      getSafeWebPreviewUrl({ name: "notes.odt", url: "https://ik.imagekit.io/demo/notes.odt" }, "https://api.bloom.test")
+    ).toBeNull();
   });
 });

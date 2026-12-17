@@ -108,15 +108,43 @@ export const isOfficeDocument = (file) => {
   );
 };
 
+export const supportsOfficeWebViewer = (file) => {
+  if (!file) return false;
+  const nm = String(file.name || file.nombre || "").toLowerCase();
+  const url = String(file.url || "").toLowerCase();
+  const ft = String(file.fileType || file.tipo || "").toLowerCase();
+  const badge = String(file.badge || "").toLowerCase();
+
+  if (/\.(rtf|odp|odt|ods)(\?|$|#)/.test(nm) || /\.(rtf|odp|odt|ods)(\?|$|#)/.test(url)) {
+    return false;
+  }
+
+  const officeWebRegex = /\.(pptx?|ppsx?|pptm|potx?|docx?|docm|xlsx?|xlsm)(\?|$|#)/;
+  return (
+    officeWebRegex.test(nm) ||
+    officeWebRegex.test(url) ||
+    ft.includes("presentation") ||
+    ft.includes("powerpoint") ||
+    ft.includes("wordprocessingml") ||
+    ft.includes("msword") ||
+    ft.includes("spreadsheetml") ||
+    ft.includes("ms-excel") ||
+    ["ppt", "pptx", "ppsx", "powerpoint", "word", "excel"].includes(badge)
+  );
+};
+
 export const getSafeWebPreviewUrl = (file, apiUrl = "") => {
   if (!file?.url) return null;
   const cleanUrl = stripAttachmentParams(file.url);
   if (!cleanUrl || cleanUrl.startsWith("data:")) return null;
 
   const isLocalUrl = /^(https?:\/\/)?(localhost|127\.0\.0\.1|192\.168\.|10\.)/i.test(cleanUrl);
+  const isHttpUrl = /^https?:\/\//i.test(cleanUrl);
 
   if (isOfficeDocument(file)) {
-    if (isLocalUrl || cleanUrl.startsWith("blob:")) return null;
+    if (!supportsOfficeWebViewer(file) || !isHttpUrl || isLocalUrl || cleanUrl.startsWith("blob:")) {
+      return null;
+    }
     return `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(cleanUrl)}`;
   }
 
