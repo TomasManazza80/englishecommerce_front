@@ -7,6 +7,7 @@ import { jwtDecode } from "jwt-decode";
 import Swal from "sweetalert2";
 import authContext from "../../store/store";
 import { Add } from "../../store/redux/cart/CartAction";
+import AmbientPurpleGlows from "../../components/AmbientPurpleGlows.jsx";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -614,12 +615,7 @@ export default function DiagnosticTest() {
   return (
     <div className="min-h-screen bg-background font-sans text-on-surface antialiased selection:bg-primary-container selection:text-on-primary-container relative overflow-x-hidden pt-24 sm:pt-32 pb-20">
       {/* Glows animados idénticos al sistema visual de la web */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
-        <div className="absolute -top-24 left-1/3 w-[640px] h-[380px] bg-bloom-800/45 rounded-full blur-[120px] blob-wander-a"></div>
-        <div className="absolute top-[360px] -right-24 w-[500px] h-[500px] bg-primary-container/30 rounded-full blur-[120px] blob-wander-b"></div>
-        <div className="absolute bottom-10 -left-24 w-[520px] h-[520px] bg-bloom-700/30 rounded-full blur-[130px] blob-wander-c"></div>
-        <div className="absolute top-[220px] left-12 w-[380px] h-[340px] bg-bloom-900/55 rounded-full blur-[100px] blob-wander-d"></div>
-      </div>
+      <AmbientPurpleGlows preset="page" showVignette />
 
       <div className="relative z-10 max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
         <AnimatePresence mode="wait">

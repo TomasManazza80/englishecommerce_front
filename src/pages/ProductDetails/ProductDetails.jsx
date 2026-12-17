@@ -236,7 +236,7 @@ export default function ProductDetails() {
         "Desarrollo de fluidez conversacional en contextos reales",
         "Práctica guiada con tutor inteligente las 24 horas",
         "Corrección fonética y reducción de acento",
-        "Material de estudio descargable y certificado oficial"
+        "Material de estudio descargable"
       ];
     }
     const lines = product.descripcion
@@ -256,15 +256,7 @@ export default function ProductDetails() {
     },
     {
       q: "¿Cuánto tiempo necesito dedicar al día?",
-      a: "El método está optimizado para personas con poco tiempo: 20 a 30 minutos al día son suficientes para generar memoria muscular y fluidez duradera, complementados con la sesión semanal en vivo."
-    },
-    {
-      q: "¿El certificado es válido a nivel internacional?",
-      a: "Sí. Al completar los módulos y aprobar la prueba final de conversación, recibes un certificado oficial alineado al Marco Común Europeo de Referencia (CEFR B2-C1), con código QR verificable e integración directa en LinkedIn."
-    },
-    {
-      q: "¿Qué pasa si el curso no cumple mis expectativas?",
-      a: "Ofrecemos 14 días de garantía de satisfacción total sin preguntas. Si sientes que la metodología o el tutor inteligente no son para ti, solicitas el reembolso en un clic desde tu panel y te reintegramos el 100% de tu dinero."
+      a: "El método está optimizado para personas con poco tiempo: 20 a 30 minutos al día son suficientes para generar memoria muscular y fluidez duradera."
     }
   ];
 
@@ -439,29 +431,6 @@ export default function ProductDetails() {
                   <span className="material-symbols-outlined text-[18px]">chat</span>
                   Consultar por WhatsApp
                 </button>
-              </div>
-
-              {/* Includes Quick List */}
-              <div className="bg-surface-container p-4 rounded-2xl flex flex-col gap-2 border border-white/5">
-                <span className="text-sm text-on-surface font-semibold">Este curso incluye:</span>
-                <ul className="flex flex-col gap-2 text-xs text-on-surface-variant">
-                  <li className="flex items-center gap-2">
-                    <span className="material-symbols-outlined text-primary text-[16px]">menu_book</span>
-                    <span>{product?.archivosInfoproducto?.length || 1} material(es) oficial(es) de estudio</span>
-                  </li>
-                  <li className="flex items-center gap-2">
-                    <span className="material-symbols-outlined text-tertiary text-[16px]">record_voice_over</span>
-                    <span>{product?.speakingActivities?.length || 2} práctica(s) guiada(s) con IA</span>
-                  </li>
-                  <li className="flex items-center gap-2">
-                    <span className="material-symbols-outlined text-secondary text-[16px]">psychology</span>
-                    <span>Tutor IA para resolución de dudas y pronunciación</span>
-                  </li>
-                  <li className="flex items-center gap-2">
-                    <span className="material-symbols-outlined text-[#eaddff] text-[16px]">workspace_premium</span>
-                    <span>Certificado oficial de finalización</span>
-                  </li>
-                </ul>
               </div>
 
             </div>

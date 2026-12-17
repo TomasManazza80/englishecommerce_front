@@ -6,6 +6,7 @@ import { useDispatch } from "react-redux";
 import { Add } from "../../store/redux/cart/CartAction";
 import Swal from "sweetalert2";
 import EditableText from "../../components/EditableText/EditableText.jsx";
+import AmbientPurpleGlows from "../../components/AmbientPurpleGlows.jsx";
 import CmsContext, { buildStableTextKey } from "../../store/CmsContext";
 import { DEFAULT_HOME_CATEGORIES } from "../../utils/homeCategoryUtils";
 
@@ -727,12 +728,7 @@ export default function Products() {
   return (
     <div className="min-h-screen bg-background font-sans text-on-surface antialiased selection:bg-primary-container selection:text-on-primary-container relative overflow-x-hidden pt-24 sm:pt-36 pb-20 sm:pb-24">
       {/* Glows decorativos de fondo */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
-        <div className="absolute -top-24 left-1/3 w-[680px] h-[380px] bg-bloom-800/45 rounded-full blur-[120px] blob-wander-a"></div>
-        <div className="absolute top-[420px] -right-24 w-[520px] h-[520px] bg-primary-container/30 rounded-full blur-[120px] blob-wander-b"></div>
-        <div className="absolute top-[980px] -left-24 w-[560px] h-[560px] bg-bloom-700/35 rounded-full blur-[130px] blob-wander-c"></div>
-        <div className="absolute top-[260px] left-16 w-[420px] h-[360px] bg-bloom-900/60 rounded-full blur-[100px] blob-wander-d"></div>
-      </div>
+      <AmbientPurpleGlows preset="page" showVignette />
 
       {/* ======================================================== */}
       {/* 1. ENCABEZADO HERO DEL CATÁLOGO */}

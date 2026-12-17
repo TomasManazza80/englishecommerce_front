@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useContext } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import Footer from "../../components/Footer/Footer.jsx";
+import AmbientPurpleGlows from "../../components/AmbientPurpleGlows.jsx";
 import { motion, AnimatePresence } from "framer-motion";
 import heroVideo from "../../images/fondo.mp4";
 import { useTypewriter } from "../../hooks/useTypewriter.js";
@@ -1012,6 +1013,7 @@ const HOME = () => {
             {/* Gradient Overlay Layers */}
             <div className="absolute inset-0 bg-gradient-to-br from-[#090414]/90 via-[#1b0d38]/70 to-[#5b21b6]/45"></div>
             <div className="absolute inset-0 bg-gradient-to-r from-[#090414]/85 via-[#130829]/45 to-transparent"></div>
+            <AmbientPurpleGlows preset="hero" className="opacity-75" />
           </div>
 
           <div className="w-full max-w-[1440px] mx-auto px-4 sm:px-8 lg:px-14 xl:px-16 relative z-10">
@@ -1142,14 +1144,10 @@ const HOME = () => {
 
         {/* BEGIN: NUESTRAS CATEGORÍAS (Modulo Categorizado por Tipo de Usuario) */}
         <div className="w-full bg-[#0c061a] text-white -mt-6 sm:-mt-8 pt-16 sm:pt-20 pb-24 relative z-0 overflow-hidden" id="categorias">
-          {/* Destello de luz emergiendo detrás del Hero */}
-          <div className="absolute top-0 inset-x-0 h-28 sm:h-36 bg-gradient-to-b from-white/30 via-white/10 to-transparent pointer-events-none z-0"></div>
           {/* Ambient decorative glows */}
-          <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
-            <div className="absolute -top-24 left-1/3 w-[680px] h-[380px] bg-bloom-800/45 rounded-full blur-[120px] blob-wander-a"></div>
-            <div className="absolute top-[520px] -right-24 w-[520px] h-[520px] bg-primary-container/30 rounded-full blur-[120px] blob-wander-b"></div>
-            <div className="absolute top-[1150px] -left-24 w-[560px] h-[560px] bg-bloom-700/35 rounded-full blur-[130px] blob-wander-c"></div>
-            <div className="absolute top-[280px] left-16 w-[420px] h-[360px] bg-bloom-900/60 rounded-full blur-[100px] blob-wander-d"></div>
+          <AmbientPurpleGlows preset="tall-section" showVignette />
+          <div aria-hidden="true" className="absolute top-0 inset-x-0 h-[460px] sm:h-[520px] overflow-hidden pointer-events-none z-0">
+            <AmbientPurpleGlows preset="header-band" />
           </div>
 
           {/* Section Header Block */}
@@ -1220,13 +1218,8 @@ const HOME = () => {
                     className="bg-[#151023] border border-white/10 rounded-2xl md:rounded-[2.5rem] p-4 sm:p-6 md:p-8 shadow-2xl relative overflow-hidden text-white"
                     id={sec.sectionId}
                   >
-                    <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
-                      <div className="w-[460px] h-[360px] rounded-full bg-white/20 blur-[110px] absolute -right-20 -bottom-20 blob-wander-a"></div>
-                      <div className="w-[360px] h-[320px] rounded-full bg-white/15 blur-[100px] absolute left-10 -top-10 blob-wander-b"></div>
-                      <div className="w-[420px] h-[340px] rounded-full bg-white/20 blur-[120px] absolute -left-16 -bottom-24 blob-wander-c"></div>
-                      <div className="w-[320px] h-[280px] rounded-full bg-white/10 blur-[90px] absolute right-1/3 -top-16 blob-wander-d"></div>
-                      <div className="absolute bottom-0 inset-x-0 h-24 bg-gradient-to-t from-white/25 via-white/10 to-transparent pointer-events-none"></div>
-                    </div>
+                    <AmbientPurpleGlows preset="card" />
+                    <div className="absolute bottom-0 inset-x-0 h-24 bg-gradient-to-t from-bloom-500/20 via-primary-container/10 to-transparent pointer-events-none z-0"></div>
 
                     {/* Top bar with avatar & description */}
                     <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4 pb-4 sm:pb-6 border-b border-white/10 bg-[#100c1c] -mx-4 -mt-4 px-4 pt-4 sm:-mx-6 sm:-mt-6 sm:px-6 sm:pt-6 md:-mx-8 md:-mt-8 md:px-8 md:pt-8">
@@ -1515,8 +1508,7 @@ const HOME = () => {
                   {/* ========================================== */}
                   {secIdx === 0 && (
                     <div className="relative rounded-3xl bg-gradient-to-r from-surface-container-low via-surface-container to-surface-container-low p-6 sm:p-8 md:p-10 overflow-hidden shadow-xl border border-white/10">
-                      <div className="absolute -right-20 -bottom-20 w-80 h-80 bg-primary-container/25 rounded-full blur-[90px] pointer-events-none blob-wander-a"></div>
-                      <div className="absolute -left-16 -top-16 w-64 h-64 bg-tertiary-container/20 rounded-full blur-[80px] pointer-events-none blob-wander-b"></div>
+                      <AmbientPurpleGlows preset="card" />
 
                       <div className="relative z-10 flex flex-col lg:flex-row items-center justify-between gap-6 lg:gap-8">
                         <div className="flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-left gap-5 max-w-3xl">
@@ -1561,13 +1553,8 @@ const HOME = () => {
             {/* BANNER INFERIOR DE INSPIRACIÓN & CATÁLOGO */}
             {/* ========================================== */}
             <div className="w-full bg-[#151023] border border-white/10 rounded-2xl md:rounded-[2.5rem] p-5 sm:p-8 md:p-12 shadow-2xl relative overflow-hidden flex flex-col md:flex-row items-center justify-between gap-6 sm:gap-8 text-center md:text-left text-white">
-              <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
-                <div className="w-[460px] h-[360px] rounded-full bg-white/20 blur-[110px] absolute -right-20 -bottom-20 blob-wander-a"></div>
-                <div className="w-[360px] h-[320px] rounded-full bg-white/15 blur-[100px] absolute left-10 -top-10 blob-wander-b"></div>
-                <div className="w-[420px] h-[340px] rounded-full bg-white/20 blur-[120px] absolute -left-16 -bottom-24 blob-wander-c"></div>
-                <div className="w-[320px] h-[280px] rounded-full bg-white/10 blur-[90px] absolute right-1/3 -top-16 blob-wander-d"></div>
-                  <div className="absolute bottom-0 inset-x-0 h-24 bg-gradient-to-t from-white/25 via-white/10 to-transparent pointer-events-none"></div>
-              </div>
+              <AmbientPurpleGlows preset="card" />
+              <div className="absolute bottom-0 inset-x-0 h-24 bg-gradient-to-t from-bloom-500/20 via-primary-container/10 to-transparent pointer-events-none z-0"></div>
 
               <div className="flex items-center gap-5 max-w-2xl relative z-10">
                 <div className="w-16 h-16 rounded-full bg-white/15 backdrop-blur-sm flex items-center justify-center text-white shrink-0 hidden sm:flex border border-white/20">
@@ -1609,17 +1596,16 @@ const HOME = () => {
         </div>
         {/* END: NUESTRAS CATEGORÍAS */}
 
-        {/* BEGIN: BannerInscripcion */}
-        <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 mt-12 sm:mt-20 lg:mt-28" id="inscripcion">
-          <div className="relative rounded-[2.5rem] overflow-hidden bg-[#151023] border border-white/10 text-white shadow-2xl">
-            {/* Curved Background Abstract Elements */}
-            <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
-              <div className="w-[520px] h-[380px] rounded-full bg-white/20 blur-[110px] absolute -right-20 -bottom-20 blob-wander-a"></div>
-              <div className="w-[380px] h-[340px] rounded-full bg-white/15 blur-[100px] absolute left-10 -top-10 blob-wander-b"></div>
-              <div className="w-[420px] h-[340px] rounded-full bg-white/20 blur-[120px] absolute -left-16 -bottom-24 blob-wander-c"></div>
-              <div className="w-[320px] h-[280px] rounded-full bg-white/10 blur-[90px] absolute right-1/3 -top-16 blob-wander-d"></div>
-                  <div className="absolute bottom-0 inset-x-0 h-24 bg-gradient-to-t from-white/25 via-white/10 to-transparent pointer-events-none"></div>
-            </div>
+        {/* LOWER HOME BACKDROP (BannerInscripcion + Metodología con destellos aleatorios profundos) */}
+        <div className="relative w-full overflow-hidden bg-[#0c061a] pt-12 sm:pt-20 lg:pt-24 pb-16 sm:pb-24 lg:pb-28">
+          <AmbientPurpleGlows preset="tall-section" showVignette />
+
+          {/* BEGIN: BannerInscripcion */}
+          <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10" id="inscripcion">
+            <div className="relative rounded-[2.5rem] overflow-hidden bg-[#151023]/90 backdrop-blur-md border border-white/10 text-white shadow-2xl">
+              {/* Curved Background Abstract Elements */}
+              <AmbientPurpleGlows preset="card" />
+              <div className="absolute bottom-0 inset-x-0 h-24 bg-gradient-to-t from-bloom-500/20 via-primary-container/10 to-transparent pointer-events-none z-0"></div>
 
             <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 items-center">
               {/* Text Content */}
@@ -1659,10 +1645,10 @@ const HOME = () => {
         {/* END: BannerInscripcion */}
 
         {/* BEGIN: CaseStudiesSection (Metodología & Simulaciones) */}
-        <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 mt-12 sm:mt-20 lg:mt-28 mb-12 sm:mb-20 lg:mb-28 relative z-10" id="metodologia">
+        <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 mt-12 sm:mt-20 lg:mt-28 relative z-10" id="metodologia">
           <div className="space-y-6">
             {/* Metodología Card 1 */}
-            <div className="bg-surface-container-low hover:bg-surface-container rounded-2xl sm:rounded-3xl p-4 sm:p-7 shadow-md border border-white/5 hover:border-primary/30 transition-all duration-300 grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6 items-center">
+            <div className="bg-surface-container-low/85 backdrop-blur-md hover:bg-surface-container/90 rounded-2xl sm:rounded-3xl p-4 sm:p-7 shadow-xl border border-white/10 hover:border-primary/35 transition-all duration-300 grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6 items-center">
               <div className="md:col-span-5 rounded-2xl overflow-hidden aspect-[4/3] bg-surface-container-high">
                 <img
                   alt="Práctica conversacional interactiva con tutor IA"
@@ -1704,7 +1690,7 @@ const HOME = () => {
             </div>
 
             {/* Metodología Card 2 */}
-            <div className="bg-surface-container-low hover:bg-surface-container rounded-2xl sm:rounded-3xl p-5 sm:p-7 shadow-md border border-white/5 hover:border-primary/30 transition-all duration-300 grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
+            <div className="bg-surface-container-low/85 backdrop-blur-md hover:bg-surface-container/90 rounded-2xl sm:rounded-3xl p-5 sm:p-7 shadow-xl border border-white/10 hover:border-primary/35 transition-all duration-300 grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
               <div className="md:col-span-5 rounded-2xl overflow-hidden aspect-[4/3] bg-surface-container-high">
                 <img
                   alt="Preparación para certificaciones oficiales de inglés"
@@ -1747,6 +1733,7 @@ const HOME = () => {
           </div>
         </section>
         {/* END: CaseStudiesSection */}
+        </div>
 
       </main>
 

@@ -1,647 +1,686 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useContext, useMemo, useCallback } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import axios from "axios";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faArrowLeft, faPaperPlane, faRobot, faUser, faGraduationCap, faCheckCircle, faTimesCircle, faMicrophone, faVolumeUp, faVolumeMute, faHeadphones } from "@fortawesome/free-solid-svg-icons";
-import {
-    TUTOR_VOICES,
-    TUTOR_VOICE_STORAGE_KEY,
-    getSavedTutorVoice,
-    cleanTextForTts,
-    fetchNeuralTtsUrl,
-    cancelPendingTts
-} from "../utils/neuralTts";
+import Swal from "sweetalert2";
+import authContext from "../store/store";
+import { resolveCourseScenarios } from "../utils/courseQuestions";
+import { useTutorSpeech } from "../hooks/useTutorSpeech";
+import AiTutorChatPanel from "../components/AiTutorChatPanel";
+import CourseQuestionEditorModal from "../components/CourseQuestionEditorModal";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
+const CHAT_CONTEXT_STORAGE_KEY = "bloom_student_chat_context";
+
+function readStoredChatContext() {
+  try {
+    const raw = sessionStorage.getItem(CHAT_CONTEXT_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredChatContext(ctx) {
+  try {
+    if (!ctx?.courseName) return;
+    sessionStorage.setItem(CHAT_CONTEXT_STORAGE_KEY, JSON.stringify(ctx));
+  } catch {
+    // Ignore storage quota/access errors
+  }
+}
+
+function findInitialIndices(scenarios, initialScIdx, initialQIdx, initialActiveQuestion, initialActiveScenario) {
+  if (
+    Number.isInteger(initialScIdx) &&
+    initialScIdx >= 0 &&
+    initialScIdx < scenarios.length
+  ) {
+    const sc = scenarios[initialScIdx];
+    const safeQ =
+      Number.isInteger(initialQIdx) && initialQIdx >= 0 && initialQIdx < (sc?.questions?.length || 0)
+        ? initialQIdx
+        : 0;
+    return { scIdx: initialScIdx, qIdx: safeQ };
+  }
+
+  const targetQ = typeof initialActiveQuestion === "string" ? initialActiveQuestion.trim() : "";
+  if (targetQ) {
+    for (let sIdx = 0; sIdx < scenarios.length; sIdx++) {
+      const qs = scenarios[sIdx]?.questions || [];
+      const qIdx = qs.findIndex((item) => item?.q === targetQ);
+      if (qIdx >= 0) return { scIdx: sIdx, qIdx };
+    }
+  }
+
+  if (initialActiveScenario?.title) {
+    const sIdx = scenarios.findIndex((sc) => sc.title === initialActiveScenario.title);
+    if (sIdx >= 0) return { scIdx: sIdx, qIdx: 0 };
+  }
+
+  return { scIdx: 0, qIdx: 0 };
+}
 
 const StudentChat = () => {
-    const location = useLocation();
-    const navigate = useNavigate();
-    const {
-        courseId = null,
-        speakingActivities = [],
-        courseName = "English Speaking Practice",
-        courseCategory = "",
-        courseLevel = "",
-        courseAudience = "estudiantes",
-        courseInfo = "",
-        courseFiles = [],
-        activeScenario: initialActiveScenario = null,
-        activeQuestion: initialActiveQuestion = null
-    } = location.state || {};
+  const authCtx = useContext(authContext);
+  const location = useLocation();
+  const navigate = useNavigate();
 
-    const selectableQuestions = React.useMemo(() => {
-        const list = [];
-        (Array.isArray(speakingActivities) ? speakingActivities : []).forEach((act, sIdx) => {
-            if (typeof act === "string" && act.trim()) {
-                list.push({
-                    id: `str-${sIdx}`,
-                    question: act.trim(),
-                    scenario: { num: String(sIdx + 1).padStart(2, "0"), title: courseName, topics: [], hint: "", vocab: [] }
-                });
-            } else if (act && typeof act === "object") {
-                if (Array.isArray(act.questions) && act.questions.length > 0) {
-                    act.questions.forEach((qItem, qIdx) => {
-                        const qText = typeof qItem === "string" ? qItem : qItem?.q || qItem?.prompt || "";
-                        if (qText.trim()) {
-                            list.push({
-                                id: `sc-${sIdx}-q-${qIdx}`,
-                                question: qText.trim(),
-                                scenarioLabel: `${act.emoji ? `${act.emoji} ` : ""}${act.title || `Escenario ${sIdx + 1}`}`,
-                                scenario: {
-                                    num: act.num || String(sIdx + 1).padStart(2, "0"),
-                                    title: act.title || `Scenario ${sIdx + 1}`,
-                                    topics: Array.isArray(act.topics) ? act.topics : [],
-                                    hint: typeof qItem === "object" ? qItem.hint || "" : "",
-                                    vocab: typeof qItem === "object" && Array.isArray(qItem.vocab) ? qItem.vocab : []
-                                }
-                            });
-                        }
-                    });
-                } else {
-                    const fallbackText = act.prompt || act.title || "";
-                    if (fallbackText.trim()) {
-                        list.push({
-                            id: `obj-${sIdx}`,
-                            question: fallbackText.trim(),
-                            scenario: {
-                                num: act.num || String(sIdx + 1).padStart(2, "0"),
-                                title: act.title || courseName,
-                                topics: Array.isArray(act.topics) ? act.topics : [],
-                                hint: act.hint || "",
-                                vocab: Array.isArray(act.vocab) ? act.vocab : []
-                            }
-                        });
-                    }
-                }
-            }
-        });
-        return list;
-    }, [speakingActivities, courseName]);
+  const initialChatState = useMemo(() => {
+    const fromRouter = location.state && location.state.courseName ? location.state : null;
+    if (fromRouter) return fromRouter;
+    return readStoredChatContext() || {};
+  }, [location.state]);
 
-    const [activeQuestion, setActiveQuestion] = useState(
-        typeof initialActiveQuestion === "string" && initialActiveQuestion.trim()
-            ? initialActiveQuestion.trim()
-            : selectableQuestions[0]?.question || null
-    );
-    const [activeScenario, setActiveScenario] = useState(
-        initialActiveScenario || selectableQuestions[0]?.scenario || null
-    );
-    const [messages, setMessages] = useState([]);
-    const [input, setInput] = useState("");
-    const [isTyping, setIsTyping] = useState(false);
-    const [isRecording, setIsRecording] = useState(false);
-    const [isVoiceEnabled, setIsVoiceEnabled] = useState(true);
-    const [tutorVoice, setTutorVoice] = useState(getSavedTutorVoice);
-    const [isAutoMode, setIsAutoMode] = useState(false);
-    const messagesEndRef = useRef(null);
-    const recognitionRef = useRef(null);
-    const isAutoModeRef = useRef(false);
-    const messagesRef = useRef([]);
-    const inputRef = useRef("");
-    const activeQuestionRef = useRef(activeQuestion);
-    const activeScenarioRef = useRef(activeScenario);
-    const token = localStorage.getItem("token");
+  const {
+    courseId = null,
+    speakingActivities: initialRawActivities = [],
+    courseName = "",
+    courseCategory = "",
+    courseLevel = "",
+    courseAudience = "estudiantes",
+    courseInfo = "",
+    courseFiles = [],
+    activeScenario: initialActiveScenario = null,
+    activeQuestion: initialActiveQuestion = null,
+    initialScenarioIdx = null,
+    initialQuestionIdx = null,
+    initialMessages = null,
+    initialAutoSpeak = true,
+    returnPath = "/mis-cursos"
+  } = initialChatState;
 
-    useEffect(() => {
-        messagesRef.current = messages;
-    }, [messages]);
+  const [courseActivities, setCourseActivities] = useState(initialRawActivities);
 
-    useEffect(() => {
-        inputRef.current = input;
-    }, [input]);
+  useEffect(() => {
+    if (location.state?.courseName) {
+      setCourseActivities(location.state.speakingActivities || []);
+      writeStoredChatContext({
+        courseId: location.state.courseId ?? null,
+        courseName: location.state.courseName,
+        courseCategory: location.state.courseCategory || "",
+        courseLevel: location.state.courseLevel || "",
+        courseAudience: location.state.courseAudience || "estudiantes",
+        courseInfo: location.state.courseInfo || "",
+        courseFiles: location.state.courseFiles || [],
+        speakingActivities: location.state.speakingActivities || [],
+        activeScenario: location.state.activeScenario || null,
+        activeQuestion: location.state.activeQuestion || null,
+        initialScenarioIdx: location.state.initialScenarioIdx ?? null,
+        initialQuestionIdx: location.state.initialQuestionIdx ?? null,
+        returnPath: location.state.returnPath || "/mis-cursos"
+      });
+    }
+  }, [location.state]);
 
-    useEffect(() => {
-        activeQuestionRef.current = activeQuestion;
-    }, [activeQuestion]);
+  const { scenarios } = useMemo(
+    () =>
+      resolveCourseScenarios({
+        id: courseId,
+        nombre: courseName || "English Speaking Practice",
+        categoria: courseCategory,
+        descripcion: courseInfo,
+        archivos: courseFiles,
+        speakingActivities: courseActivities
+      }),
+    [courseId, courseName, courseCategory, courseInfo, courseFiles, courseActivities]
+  );
 
-    useEffect(() => {
-        activeScenarioRef.current = activeScenario;
-    }, [activeScenario]);
+  const resolvedInitialIndices = useMemo(
+    () =>
+      findInitialIndices(
+        scenarios,
+        initialScenarioIdx,
+        initialQuestionIdx,
+        initialActiveQuestion,
+        initialActiveScenario
+      ),
+    [scenarios, initialScenarioIdx, initialQuestionIdx, initialActiveQuestion, initialActiveScenario]
+  );
 
-    const audioContextRef = useRef(null);
-    const activeAudioSourceRef = useRef(null);
-    const isVoiceEnabledRef = useRef(isVoiceEnabled);
-    const tutorVoiceRef = useRef(tutorVoice);
+  const [currentSc, setCurrentSc] = useState(resolvedInitialIndices.scIdx);
+  const [currentQ, setCurrentQ] = useState(resolvedInitialIndices.qIdx);
+  const [messages, setMessages] = useState(() =>
+    Array.isArray(initialMessages) && initialMessages.length > 0 ? initialMessages : []
+  );
+  const [input, setInput] = useState("");
+  const [isTyping, setIsTyping] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [isAutoSpeakEnabled, setIsAutoSpeakEnabled] = useState(() =>
+    typeof initialAutoSpeak === "boolean" ? initialAutoSpeak : true
+  );
+  const [isAutoMode, setIsAutoMode] = useState(false);
+  const [isQuestionEditorOpen, setIsQuestionEditorOpen] = useState(false);
 
-    useEffect(() => {
-        isVoiceEnabledRef.current = isVoiceEnabled;
-    }, [isVoiceEnabled]);
+  const messagesEndRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const silenceTimerRef = useRef(null);
+  const accumulatedTranscriptRef = useRef("");
+  const transcriptSentRef = useRef(false);
 
-    useEffect(() => {
-        tutorVoiceRef.current = tutorVoice;
-    }, [tutorVoice]);
+  const isAutoModeRef = useRef(isAutoMode);
+  const isAutoSpeakRef = useRef(isAutoSpeakEnabled);
+  const messagesRef = useRef(messages);
+  const currentScRef = useRef(currentSc);
+  const currentQRef = useRef(currentQ);
+  const scenariosRef = useRef(scenarios);
 
-    const silenceTimerRef = useRef(null);
-    const accumulatedTranscriptRef = useRef("");
+  const token = authCtx.token || localStorage.getItem("token");
 
-    const startVoiceRecording = () => {
+  const {
+    playingDialogueIdx,
+    loadingAudioIdx,
+    loadingAudioStatus,
+    tutorVoice,
+    speakText,
+    stopSpeaking,
+    handleChangeTutorVoice
+  } = useTutorSpeech(API_URL);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  useEffect(() => {
+    currentScRef.current = currentSc;
+  }, [currentSc]);
+
+  useEffect(() => {
+    currentQRef.current = currentQ;
+  }, [currentQ]);
+
+  useEffect(() => {
+    scenariosRef.current = scenarios;
+  }, [scenarios]);
+
+  useEffect(() => {
+    isAutoModeRef.current = isAutoMode;
+  }, [isAutoMode]);
+
+  useEffect(() => {
+    isAutoSpeakRef.current = isAutoSpeakEnabled;
+  }, [isAutoSpeakEnabled]);
+
+  const activeScenario = scenarios[currentSc] || scenarios[0];
+  const activeQuestionObj = activeScenario?.questions?.[currentQ] || activeScenario?.questions?.[0] || null;
+  const canEditCourseQuestions = authCtx.role === "admin" && Boolean(courseId);
+
+  const stopVoiceRecording = useCallback(() => {
+    clearTimeout(silenceTimerRef.current);
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // Ignore stop errors if already ended
+      }
+    }
+    setIsRecording(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearTimeout(silenceTimerRef.current);
+      if (recognitionRef.current) {
         try {
-            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-            if (!SpeechRecognition) {
-                console.error("Speech recognition not supported");
-                return;
-            }
-            
-            if (!recognitionRef.current) {
-                recognitionRef.current = new SpeechRecognition();
-                recognitionRef.current.continuous = true;       // stays on while you speak
-                recognitionRef.current.interimResults = true;   // shows partial results
-                recognitionRef.current.lang = 'en-US';
-
-                recognitionRef.current.onstart = () => {
-                    setIsRecording(true);
-                    accumulatedTranscriptRef.current = "";
-                };
-
-                recognitionRef.current.onresult = (event) => {
-                    // Accumulate the full transcript across all results
-                    let fullTranscript = "";
-                    for (let i = 0; i < event.results.length; i++) {
-                        fullTranscript += event.results[i][0].transcript + " ";
-                    }
-                    accumulatedTranscriptRef.current = fullTranscript.trim();
-
-                    // Reset the silence timer — user is still speaking
-                    clearTimeout(silenceTimerRef.current);
-                    silenceTimerRef.current = setTimeout(() => {
-                        // 2.5 seconds of silence → stop and send
-                        recognitionRef.current?.stop();
-                        if (accumulatedTranscriptRef.current) {
-                            handleSendInternal(accumulatedTranscriptRef.current, messagesRef.current);
-                            accumulatedTranscriptRef.current = "";
-                        }
-                    }, 2500);
-                };
-
-                recognitionRef.current.onerror = (event) => {
-                    console.error("Speech recognition error", event.error);
-                    setIsRecording(false);
-                    clearTimeout(silenceTimerRef.current);
-                    if (isAutoModeRef.current) {
-                        setTimeout(() => startVoiceRecording(), 1000);
-                    }
-                };
-
-                recognitionRef.current.onend = () => {
-                    setIsRecording(false);
-                    clearTimeout(silenceTimerRef.current);
-                };
-            }
-            
-            recognitionRef.current.start();
-        } catch (e) {
-            console.error("Mic access denied or already started", e);
-            setIsRecording(false);
+          recognitionRef.current.onend = null;
+          recognitionRef.current.stop();
+        } catch {
+          // Ignore cleanup errors
         }
+        recognitionRef.current = null;
+      }
     };
+  }, []);
 
-    const stopVoiceRecording = () => {
+  const handleSendInternal = useCallback(
+    async (userMsg, currentMsgs) => {
+      const cleanMsg = String(userMsg || "").trim();
+      if (!cleanMsg || isTyping) return;
+      setInput("");
+
+      const newMessages = [...currentMsgs, { role: "user", content: cleanMsg }];
+      setMessages(newMessages);
+      setIsTyping(true);
+
+      const curScenarios = scenariosRef.current;
+      const sc = curScenarios[currentScRef.current] || curScenarios[0];
+      const qObj = sc?.questions?.[currentQRef.current] || sc?.questions?.[0];
+
+      try {
+        const res = await axios.post(
+          `${API_URL}/api/pronunciation/chat`,
+          {
+            history: newMessages,
+            courseId,
+            courseName: courseName || "General English",
+            courseCategory,
+            courseLevel,
+            courseAudience,
+            courseInfo,
+            courseFiles,
+            speakingActivities: curScenarios,
+            activeScenario: sc
+              ? {
+                  num: sc.num,
+                  title: sc.title,
+                  topics: sc.topics,
+                  hint: qObj?.hint || "",
+                  vocab: qObj?.vocab || []
+                }
+              : null,
+            activeQuestion: qObj?.q || ""
+          },
+          {
+            headers: token ? { Authorization: `Bearer ${token}` } : {}
+          }
+        );
+
+        if (res.data?.reply) {
+          const replyMsg = {
+            role: "ai",
+            content: res.data.reply,
+            corrections: res.data.corrections || []
+          };
+          const updated = [...newMessages, replyMsg];
+          setMessages(updated);
+
+          if (isAutoSpeakRef.current) {
+            speakText(res.data.reply, `ai-msg-${updated.length - 1}`, null, () => {
+              if (isAutoModeRef.current) {
+                startVoiceRecordingRef.current?.();
+              }
+            });
+          } else if (isAutoModeRef.current) {
+            startVoiceRecordingRef.current?.();
+          }
+        }
+      } catch (err) {
+        console.error("Chat error:", err);
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: "ai",
+            content:
+              err?.response?.data?.error ||
+              "Lo siento, tuve un problema al conectar con el Tutor IA. Intenta nuevamente.",
+            isError: true
+          }
+        ]);
+        if (isAutoModeRef.current) {
+          startVoiceRecordingRef.current?.();
+        }
+      } finally {
+        setIsTyping(false);
+        setTimeout(() => {
+          messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+        }, 100);
+      }
+    },
+    [
+      isTyping,
+      courseId,
+      courseName,
+      courseCategory,
+      courseLevel,
+      courseAudience,
+      courseInfo,
+      courseFiles,
+      token,
+      speakText
+    ]
+  );
+
+  const startVoiceRecordingRef = useRef(null);
+
+  const startVoiceRecording = useCallback(() => {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      Swal.fire({
+        title: "Micrófono no soportado",
+        text: "Tu navegador no tiene activado el reconocimiento de voz nativo. Puedes escribir tus respuestas en el chat.",
+        icon: "info",
+        background: "#1e192b",
+        color: "#e8def9",
+        confirmButtonColor: "#7c3aed"
+      });
+      return;
+    }
+
+    try {
+      clearTimeout(silenceTimerRef.current);
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.onend = null;
+          recognitionRef.current.stop();
+        } catch {
+          // Ignore prior session stop error
+        }
+      }
+
+      const rec = new SpeechRecognition();
+      rec.continuous = isAutoModeRef.current;
+      rec.interimResults = true;
+      rec.lang = "en-US";
+      accumulatedTranscriptRef.current = "";
+      transcriptSentRef.current = false;
+
+      rec.onstart = () => {
+        setIsRecording(true);
+      };
+
+      rec.onresult = (event) => {
+        let fullTranscript = "";
+        for (let i = 0; i < event.results.length; i++) {
+          fullTranscript += event.results[i][0].transcript + " ";
+        }
+        accumulatedTranscriptRef.current = fullTranscript.trim();
+
         clearTimeout(silenceTimerRef.current);
-        if (recognitionRef.current) {
-            recognitionRef.current.stop();
-        }
-        setIsRecording(false);
-    };
-
-    const toggleRecording = () => {
-        if (isRecording) {
-            setIsAutoMode(false);
-            isAutoModeRef.current = false;
-            stopVoiceRecording();
-        } else {
-            setIsAutoMode(true);
-            isAutoModeRef.current = true;
-            startVoiceRecording();
-        }
-    };
-
-    const playNaturalVoice = async (text, onEndedCallback = null) => {
-        if (!isVoiceEnabledRef.current) {
-            if (onEndedCallback) onEndedCallback();
-            return;
-        }
-        try {
-            if (activeAudioSourceRef.current) {
-                try {
-                    if (typeof activeAudioSourceRef.current.pause === "function") {
-                        activeAudioSourceRef.current.pause();
-                        activeAudioSourceRef.current.currentTime = 0;
-                    } else if (typeof activeAudioSourceRef.current.stop === "function") {
-                        activeAudioSourceRef.current.stop();
-                    }
-                } catch (e) {}
-                activeAudioSourceRef.current = null;
-            }
-            const cleanedText = cleanTextForTts(text);
-            if (!cleanedText) {
-                if (onEndedCallback) onEndedCallback();
-                return;
-            }
-            const audioUrl = await fetchNeuralTtsUrl({
-                apiUrl: API_URL,
-                text: cleanedText,
-                voice: tutorVoiceRef.current,
-                rate: 0.98
-            });
-            if (!audioUrl) {
-                if (onEndedCallback) onEndedCallback();
-                return;
-            }
-
-            const audio = new Audio(audioUrl);
-            audio.preload = "auto";
-            audio.volume = 0.92;
-            activeAudioSourceRef.current = audio;
-            audio.onended = () => {
-                if (activeAudioSourceRef.current === audio) {
-                    activeAudioSourceRef.current = null;
-                }
-                if (onEndedCallback) onEndedCallback();
-            };
-            audio.onerror = () => {
-                if (activeAudioSourceRef.current === audio) {
-                    activeAudioSourceRef.current = null;
-                }
-                if (onEndedCallback) onEndedCallback();
-            };
-            await audio.play();
-        } catch (e) {
-            if (e?.name !== "AbortError") {
-                console.error("Error playing natural voice:", e);
-            }
-            if (onEndedCallback) onEndedCallback();
-        }
-    };
-
-    useEffect(() => {
-        const targetCourse = courseName || "English Speaking Practice";
-        let cancelled = false;
-        let greetingTimer = null;
-
-        const fetchHistory = async () => {
+        silenceTimerRef.current = setTimeout(() => {
+          const spoken = accumulatedTranscriptRef.current;
+          if (spoken && !transcriptSentRef.current) {
+            transcriptSentRef.current = true;
+            accumulatedTranscriptRef.current = "";
             try {
-                const res = await axios.get(`${API_URL}/api/pronunciation/chat-history/${encodeURIComponent(targetCourse)}`, {
-                    headers: token ? { Authorization: `Bearer ${token}` } : {}
-                });
-                if (cancelled) return;
-                
-                if (res.data && res.data.history && res.data.history.length > 0) {
-                    setMessages(res.data.history);
-                } else {
-                    const initialGreeting = activeQuestionRef.current
-                        ? `Hi there! Let's practice "${targetCourse}":\n\n"${activeQuestionRef.current}"`
-                        : `Hi there! We are going to practice conversational English for "${targetCourse}". I will help you with vocabulary, grammar, and pronunciation. Are you ready?`;
-                    setMessages([
-                        {
-                            role: "ai",
-                            content: initialGreeting
-                        }
-                    ]);
-                    
-                    greetingTimer = setTimeout(() => {
-                        if (!cancelled) playNaturalVoice(initialGreeting);
-                    }, 500);
-                }
-            } catch (err) {
-                if (cancelled) return;
-                console.warn("Notice: Starting new conversation", err.message);
-                const initialGreeting = activeQuestionRef.current
-                    ? `Hi there! Let's practice "${targetCourse}":\n\n"${activeQuestionRef.current}"`
-                    : `Hi there! We are going to practice conversational English for "${targetCourse}". I will help you with vocabulary, grammar, and pronunciation. Are you ready?`;
-                setMessages([{ role: "ai", content: initialGreeting }]);
+              rec.stop();
+            } catch {
+              // Ignore stop errors
             }
-        };
+            handleSendInternal(spoken, messagesRef.current);
+          }
+        }, 2200);
+      };
 
-        fetchHistory();
-
-        return () => {
-            cancelled = true;
-            if (greetingTimer) clearTimeout(greetingTimer);
-            cancelPendingTts();
-            if (activeAudioSourceRef.current) {
-                try {
-                    if (typeof activeAudioSourceRef.current.pause === "function") {
-                        activeAudioSourceRef.current.pause();
-                        activeAudioSourceRef.current.currentTime = 0;
-                    }
-                } catch {}
-                activeAudioSourceRef.current = null;
-            }
-        };
-    }, [courseName, token]);
-
-    useEffect(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-    }, [messages]);
-
-    const handleSendInternal = async (userMsg, currentMsgs) => {
-        if (!userMsg) return;
-        setInput("");
-        
-        const newMessages = [...currentMsgs, { role: "user", content: userMsg }];
-        setMessages(newMessages);
-        setIsTyping(true);
-
-        try {
-            const res = await axios.post(`${API_URL}/api/pronunciation/chat`, {
-                history: newMessages,
-                courseId,
-                courseName,
-                courseCategory,
-                courseLevel,
-                courseAudience,
-                courseInfo,
-                courseFiles,
-                speakingActivities,
-                activeScenario: activeScenarioRef.current,
-                activeQuestion: typeof activeQuestionRef.current === "string" ? activeQuestionRef.current : ""
-            }, {
-                headers: token ? { Authorization: `Bearer ${token}` } : {}
-            });
-
-            if (res.data?.reply) {
-                setMessages(prev => [...prev, {
-                    role: "ai",
-                    content: res.data.reply,
-                    corrections: res.data.corrections || []
-                }]);
-                
-                if (isVoiceEnabledRef.current) {
-                    playNaturalVoice(res.data.reply, () => {
-                        if (isAutoModeRef.current) {
-                            startVoiceRecording();
-                        }
-                    });
-                } else if (isAutoModeRef.current) {
-                    startVoiceRecording();
-                }
-            }
-        } catch (err) {
-            console.error("Chat error:", err);
-            setMessages(prev => [...prev, {
-                role: "ai",
-                content: err?.response?.data?.error || "I'm sorry, I'm having trouble connecting right now. Please try again.",
-                isError: true
-            }]);
-            // Restart mic on error if auto mode is on
-            if (isAutoModeRef.current) {
-                startVoiceRecording();
-            }
-        } finally {
-            setIsTyping(false);
+      rec.onerror = (event) => {
+        console.error("Speech recognition error", event.error);
+        setIsRecording(false);
+        clearTimeout(silenceTimerRef.current);
+        if (isAutoModeRef.current && event.error !== "not-allowed" && event.error !== "service-not-allowed") {
+          setTimeout(() => startVoiceRecordingRef.current?.(), 1000);
         }
+      };
+
+      rec.onend = () => {
+        setIsRecording(false);
+        clearTimeout(silenceTimerRef.current);
+        const remaining = accumulatedTranscriptRef.current;
+        if (remaining && !transcriptSentRef.current) {
+          transcriptSentRef.current = true;
+          accumulatedTranscriptRef.current = "";
+          handleSendInternal(remaining, messagesRef.current);
+        }
+      };
+
+      recognitionRef.current = rec;
+      rec.start();
+    } catch (e) {
+      console.error("Mic access denied or already started", e);
+      setIsRecording(false);
+    }
+  }, [handleSendInternal]);
+
+  useEffect(() => {
+    startVoiceRecordingRef.current = startVoiceRecording;
+  }, [startVoiceRecording]);
+
+  const handleToggleVoiceInput = () => {
+    if (isRecording) {
+      stopVoiceRecording();
+    } else {
+      stopSpeaking();
+      startVoiceRecording();
+    }
+  };
+
+  useEffect(() => {
+    if (!courseName) return;
+
+    const hasActiveModalConversation =
+      Array.isArray(initialMessages) &&
+      (initialMessages.length > 1 || initialMessages.some((m) => m.role === "user"));
+
+    if (hasActiveModalConversation) {
+      return;
+    }
+
+    let cancelled = false;
+    let greetingTimer = null;
+
+    const buildDefaultGreeting = () => {
+      const sc = scenariosRef.current[resolvedInitialIndices.scIdx] || scenariosRef.current[0];
+      const qObj = sc?.questions?.[resolvedInitialIndices.qIdx] || sc?.questions?.[0];
+      if (qObj?.q) {
+        return `Hello! I am your AI Conversation Tutor for "${courseName}". Let's practice "${sc.title}":\n\n"${qObj.q}"`;
+      }
+      return `Hello! I am your AI Conversation Tutor for "${courseName}". How would you like to practice today? You can speak using your microphone or type your questions or responses.`;
     };
 
-    const handleSend = (e) => {
-        if (e) e.preventDefault();
-        if (!input.trim() || isTyping) return;
-        handleSendInternal(input.trim(), messagesRef.current);
+    const fetchHistory = async () => {
+      try {
+        const res = await axios.get(
+          `${API_URL}/api/pronunciation/chat-history/${encodeURIComponent(courseName)}`,
+          {
+            headers: token ? { Authorization: `Bearer ${token}` } : {}
+          }
+        );
+        if (cancelled) return;
+
+        if (res.data?.history && res.data.history.length > 0) {
+          setMessages((prev) => (prev.some((m) => m.role === "user") ? prev : res.data.history));
+          return;
+        }
+
+        const initialGreeting = buildDefaultGreeting();
+        setMessages((prev) =>
+          prev.some((m) => m.role === "user") ? prev : [{ role: "ai", content: initialGreeting }]
+        );
+        if (isAutoSpeakRef.current) {
+          greetingTimer = setTimeout(() => {
+            if (!cancelled) speakText(initialGreeting, "ai-msg-0");
+          }, 350);
+        }
+      } catch (err) {
+        if (cancelled) return;
+        console.warn("Notice: Starting new conversation", err.message);
+        const initialGreeting =
+          Array.isArray(initialMessages) && initialMessages.length > 0
+            ? initialMessages[0].content
+            : buildDefaultGreeting();
+        setMessages((prev) =>
+          prev.some((m) => m.role === "user") ? prev : [{ role: "ai", content: initialGreeting }]
+        );
+      }
     };
 
-    if (!speakingActivities || !courseName) return null;
+    fetchHistory();
 
+    return () => {
+      cancelled = true;
+      if (greetingTimer) clearTimeout(greetingTimer);
+      stopSpeaking();
+    };
+  }, [courseName, token]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
+
+  const handleSelectMaterialQuestionInTutor = (scIdx, qIdx) => {
+    const sc = scenarios[scIdx];
+    const qObj = sc?.questions?.[qIdx];
+    if (!sc || !qObj?.q) return;
+
+    setCurrentSc(scIdx);
+    setCurrentQ(qIdx);
+
+    const promptMessage = `Let's practice "${sc.title}" (Question ${qIdx + 1}):\n\n"${qObj.q}"`;
+    const nextMsgIdx = messagesRef.current.length;
+    setMessages((prev) => [...prev, { role: "ai", content: promptMessage }]);
+    if (isAutoSpeakRef.current) {
+      speakText(promptMessage, `ai-msg-${nextMsgIdx}`);
+    }
+
+    setTimeout(() => {
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }, 80);
+  };
+
+  const handleAdvanceMaterialQuestionInTutor = () => {
+    const curSc = scenarios[currentSc] || scenarios[0];
+    const totalQsInSc = curSc?.questions?.length || 0;
+    if (currentQ + 1 < totalQsInSc) {
+      handleSelectMaterialQuestionInTutor(currentSc, currentQ + 1);
+      return;
+    }
+    const nextSc = (currentSc + 1) % scenarios.length;
+    handleSelectMaterialQuestionInTutor(nextSc, 0);
+  };
+
+  const handleSavedEditedQuestions = (cleaned) => {
+    setCourseActivities(cleaned);
+    setCurrentSc(0);
+    setCurrentQ(0);
+
+    writeStoredChatContext({
+      courseId,
+      courseName,
+      courseCategory,
+      courseLevel,
+      courseAudience,
+      courseInfo,
+      courseFiles,
+      speakingActivities: cleaned,
+      initialScenarioIdx: 0,
+      initialQuestionIdx: 0,
+      returnPath
+    });
+
+    const firstSc = cleaned[0];
+    const firstQ = firstSc?.questions?.[0];
+    if (firstQ?.q) {
+      const updatedGreeting = `I updated our practice questions for "${courseName}". Let's practice "${firstSc.title}":\n\n"${firstQ.q}"`;
+      const nextMsgIdx = messagesRef.current.length;
+      setMessages((prev) => [...prev, { role: "ai", content: updatedGreeting }]);
+      if (isAutoSpeakRef.current) {
+        speakText(updatedGreeting, `ai-msg-${nextMsgIdx}`);
+      }
+    }
+  };
+
+  const handleReturnToCourse = (openModal = false) => {
+    stopVoiceRecording();
+    stopSpeaking();
+
+    if (returnPath === "/mis-cursos" && courseName) {
+      navigate("/mis-cursos", {
+        state: {
+          resumeCourseId: courseId,
+          resumeCourseName: courseName,
+          resumeScenarioIdx: currentScRef.current,
+          resumeQuestionIdx: currentQRef.current,
+          resumeMessages: messagesRef.current,
+          resumeAutoSpeak: isAutoSpeakRef.current,
+          resumeScenarios: scenariosRef.current,
+          resumeAiModal: openModal
+        }
+      });
+      return;
+    }
+
+    if (window.history.length > 1) {
+      navigate(-1);
+    } else {
+      navigate("/mis-cursos");
+    }
+  };
+
+  if (!courseName) {
     return (
-        <div className="flex flex-col h-screen bg-[#f8f3f6]">
-            {/* Header */}
-            <div className="bg-white shadow-sm p-4 flex items-center justify-between sticky top-0 z-10 border-b border-[#e8d1ed]">
-                <div className="flex items-center gap-4">
-                    <button onClick={() => navigate(-1)} className="w-10 h-10 rounded-full flex items-center justify-center bg-gray-50 text-gray-500 hover:bg-[#f0e0f5] hover:text-[#b273c2] transition-all">
-                        <FontAwesomeIcon icon={faArrowLeft} />
-                    </button>
-                    <div>
-                        <h1 className="font-black text-gray-800 flex items-center gap-2 text-lg">
-                            <FontAwesomeIcon icon={faRobot} className="text-[#b273c2]" /> AI English Tutor
-                        </h1>
-                        <p className="text-xs font-bold text-gray-400 uppercase tracking-widest">{courseName}</p>
-                    </div>
-                </div>
-                <div className="flex items-center gap-2">
-                    <select
-                        value={tutorVoice}
-                        onChange={(e) => {
-                            const nextVoice = e.target.value;
-                            setTutorVoice(nextVoice);
-                            try {
-                                localStorage.setItem(TUTOR_VOICE_STORAGE_KEY, nextVoice);
-                            } catch {}
-                        }}
-                        aria-label="Seleccionar voz del Tutor IA"
-                        title="Elegir voz humana del Tutor IA"
-                        className="hidden sm:block h-10 px-3 rounded-full bg-gray-50 border border-gray-200 text-xs font-semibold text-gray-700 outline-none focus:border-[#b273c2] cursor-pointer"
-                    >
-                        {TUTOR_VOICES.map((v) => (
-                            <option key={v.id} value={v.id}>
-                                {v.label}
-                            </option>
-                        ))}
-                    </select>
-                    <button 
-                        onClick={() => {
-                            const newMode = !isAutoMode;
-                            setIsAutoMode(newMode);
-                            isAutoModeRef.current = newMode;
-                            if (newMode && !isRecording) {
-                                startVoiceRecording();
-                            } else if (!newMode && isRecording) {
-                                stopVoiceRecording();
-                            }
-                        }} 
-                        className={`px-3 h-10 rounded-full flex items-center justify-center gap-2 font-bold text-xs transition-all shadow-sm ${isAutoMode ? 'bg-[#b273c2] text-white border-2 border-white' : 'bg-gray-50 text-gray-400 border border-gray-200'} hover:scale-105`}
-                        title={isAutoMode ? "Hands-Free Mode ON" : "Turn ON Hands-Free Mode"}
-                    >
-                        <FontAwesomeIcon icon={faHeadphones} /> {isAutoMode ? "Auto: ON" : "Auto: OFF"}
-                    </button>
-                    
-                    <button 
-                        onClick={() => {
-                            const newMode = !isVoiceEnabled;
-                            setIsVoiceEnabled(newMode);
-                            if (!newMode) {
-                                cancelPendingTts();
-                                if (activeAudioSourceRef.current) {
-                                    try {
-                                        if (typeof activeAudioSourceRef.current.pause === "function") {
-                                            activeAudioSourceRef.current.pause();
-                                            activeAudioSourceRef.current.currentTime = 0;
-                                        } else if (typeof activeAudioSourceRef.current.stop === "function") {
-                                            activeAudioSourceRef.current.stop();
-                                        }
-                                    } catch (e) {}
-                                    activeAudioSourceRef.current = null;
-                                }
-                                if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-                            }
-                        }} 
-                        className={`w-10 h-10 rounded-full flex items-center justify-center transition-all ${isVoiceEnabled ? 'bg-[#f0e0f5] text-[#b273c2]' : 'bg-gray-100 text-gray-400'} hover:scale-105`}
-                        title={isVoiceEnabled ? "Mute AI Voice" : "Enable AI Voice"}
-                    >
-                        <FontAwesomeIcon icon={isVoiceEnabled ? faVolumeUp : faVolumeMute} />
-                    </button>
-                </div>
-            </div>
-
-            {/* Chat Area */}
-            <div className="flex-1 overflow-y-auto p-4 md:p-8 space-y-6">
-                
-                {/* Welcome & Objectives Card */}
-                <div className="mr-auto max-w-2xl bg-white border border-[#e8d1ed] rounded-2xl rounded-tl-sm p-5 shadow-sm">
-                    <div className="flex items-center gap-3 mb-3">
-                        <div className="w-10 h-10 rounded-full bg-[#f0e0f5] text-[#b273c2] flex items-center justify-center shrink-0">
-                            <FontAwesomeIcon icon={faRobot} className="text-xl" />
-                        </div>
-                        <div>
-                            <h3 className="font-black text-[#1d1d1d] text-base">{courseName}</h3>
-                            <p className="text-xs text-gray-500">
-                                {[courseCategory, courseLevel].filter(Boolean).join(" · ") || "Tutor IA Personalizado"}
-                            </p>
-                        </div>
-                    </div>
-                    <p className="text-sm text-gray-700 mb-4 leading-relaxed">
-                        {selectableQuestions.length > 0
-                            ? `In this session, we will practice "${courseName}". Select any question below or ask me directly:`
-                            : `In this session, we will practice the contents of "${courseName}". Ask any question or practice speaking below:`}
-                    </p>
-                    {selectableQuestions.length > 0 ? (
-                        <div className="bg-gray-50 rounded-xl p-4 border border-gray-100">
-                            <h4 className="text-xs font-bold uppercase tracking-widest text-[#b273c2] mb-3 flex items-center gap-2">
-                                <FontAwesomeIcon icon={faGraduationCap} /> {courseName} — Questions
-                            </h4>
-                            <ul className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                                {selectableQuestions.map((item, idx) => {
-                                    const isSelected = activeQuestion === item.question;
-                                    return (
-                                        <li 
-                                            key={item.id} 
-                                            onClick={() => {
-                                                setActiveQuestion(item.question);
-                                                setActiveScenario(item.scenario);
-                                            }}
-                                            className={`flex flex-col gap-1 text-sm p-3 rounded-xl cursor-pointer transition-all border ${
-                                                isSelected
-                                                    ? "bg-[#b273c2] text-white border-[#b273c2] shadow-md transform scale-[1.01]"
-                                                    : "bg-white text-gray-700 border-gray-200 hover:border-[#b273c2] hover:shadow-sm"
-                                            }`}
-                                        >
-                                            {item.scenarioLabel && (
-                                                <span className={`text-[10px] font-extrabold uppercase tracking-wider ${isSelected ? "text-white/80" : "text-[#b273c2]"}`}>
-                                                    {item.scenarioLabel}
-                                                </span>
-                                            )}
-                                            <div className="flex gap-2.5">
-                                                <span className={`font-black shrink-0 ${isSelected ? "text-white" : "text-[#b273c2]"}`}>{idx + 1}.</span>
-                                                <span>{item.question}</span>
-                                            </div>
-                                        </li>
-                                    );
-                                })}
-                            </ul>
-                        </div>
-                    ) : courseInfo ? (
-                        <div className="bg-gray-50 rounded-xl p-4 border border-gray-100">
-                            <h4 className="text-xs font-bold uppercase tracking-widest text-[#b273c2] mb-2 flex items-center gap-2">
-                                <FontAwesomeIcon icon={faGraduationCap} /> Contenidos de {courseName}
-                            </h4>
-                            <ul className="space-y-1.5 text-xs text-gray-700">
-                                {courseInfo.split("\n").map((l) => l.replace(/^[-•✅\s]+/, "").trim()).filter(Boolean).map((line, i) => (
-                                    <li key={i} className="flex items-start gap-2">
-                                        <span className="text-[#b273c2] font-bold">•</span>
-                                        <span>{line}</span>
-                                    </li>
-                                ))}
-                            </ul>
-                        </div>
-                    ) : null}
-                    {messages.length === 0 && (
-                        <div className="mt-4 text-center">
-                            <p className="text-xs font-bold text-[#b273c2] animate-pulse">Press the microphone below and say "Hello" to start!</p>
-                        </div>
-                    )}
-                </div>
-
-                {messages.map((msg, idx) => (
-                    <div key={idx} className={`flex flex-col max-w-2xl ${msg.role === "user" ? "ml-auto items-end" : "mr-auto items-start"}`}>
-                        <div className={`p-4 rounded-2xl shadow-sm ${
-                            msg.role === "user" 
-                                ? "bg-[#b273c2] text-white rounded-tr-sm" 
-                                : msg.isError 
-                                    ? "bg-red-50 text-red-500 border border-red-100 rounded-tl-sm"
-                                    : "bg-white text-gray-800 border border-gray-100 rounded-tl-sm"
-                        }`}>
-                            <p className="text-sm font-medium leading-relaxed whitespace-pre-wrap">{msg.content}</p>
-                        </div>
-                        
-                        {/* Corrections Module */}
-                        {msg.role === "ai" && msg.corrections && msg.corrections.length > 0 && (
-                            <div className="mt-2 w-full bg-white border border-[#e8d1ed] rounded-xl p-3 shadow-sm">
-                                <h4 className="text-xs font-black uppercase tracking-widest text-[#b273c2] mb-2 flex items-center gap-1">
-                                    <FontAwesomeIcon icon={faGraduationCap} /> Teacher's Notes
-                                </h4>
-                                <ul className="space-y-2">
-                                    {msg.corrections.map((corr, i) => (
-                                        <li key={i} className="text-xs">
-                                            <div className="flex items-start gap-2 mb-1">
-                                                <FontAwesomeIcon icon={faTimesCircle} className="text-red-400 mt-0.5 shrink-0" />
-                                                <span className="text-gray-500 line-through">{corr.incorrect}</span>
-                                            </div>
-                                            <div className="flex items-start gap-2">
-                                                <FontAwesomeIcon icon={faCheckCircle} className="text-green-500 mt-0.5 shrink-0" />
-                                                <span className="font-bold text-gray-800">{corr.correct}</span>
-                                            </div>
-                                            {corr.explanation && (
-                                                <p className="text-gray-500 mt-1 pl-6 italic">{corr.explanation}</p>
-                                            )}
-                                        </li>
-                                    ))}
-                                </ul>
-                            </div>
-                        )}
-                    </div>
-                ))}
-                
-                {isTyping && (
-                    <div className="mr-auto bg-white border border-gray-100 p-4 rounded-2xl rounded-tl-sm shadow-sm flex items-center gap-2">
-                        <div className="w-2 h-2 bg-[#b273c2] rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></div>
-                        <div className="w-2 h-2 bg-[#b273c2] rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></div>
-                        <div className="w-2 h-2 bg-[#b273c2] rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></div>
-                    </div>
-                )}
-                <div ref={messagesEndRef} />
-            </div>
-
-            {/* Input Area */}
-            <div className="bg-white border-t border-gray-100 p-4">
-                <form onSubmit={handleSend} className="max-w-4xl mx-auto flex items-center gap-3 bg-gray-50 border border-gray-200 rounded-full p-2 pr-3 focus-within:ring-2 focus-within:ring-[#b273c2]/30 focus-within:border-[#b273c2] transition-all">
-                    <div className="w-10 h-10 rounded-full bg-white flex items-center justify-center text-gray-400 shrink-0 shadow-sm">
-                        <FontAwesomeIcon icon={faUser} />
-                    </div>
-                    <input 
-                        type="text" 
-                        value={input}
-                        onChange={(e) => setInput(e.target.value)}
-                        placeholder="Type your message here..." 
-                        className="flex-1 bg-transparent text-sm font-medium focus:outline-none text-gray-800"
-                        autoFocus
-                    />
-                    <button 
-                        type="button" 
-                        onClick={toggleRecording}
-                        className={`w-10 h-10 rounded-full flex items-center justify-center transition-all shrink-0 ${isRecording ? 'bg-red-500 text-white animate-pulse shadow-lg' : 'bg-white text-gray-400 hover:text-[#b273c2]'}`}
-                        title="Dictate with voice"
-                    >
-                        <FontAwesomeIcon icon={faMicrophone} />
-                    </button>
-                    <button 
-                        type="submit" 
-                        disabled={!input.trim() || isTyping}
-                        className="w-10 h-10 rounded-full bg-[#b273c2] text-white flex items-center justify-center disabled:opacity-50 hover:bg-[#9c63ad] transition-all shadow-md transform hover:scale-105"
-                    >
-                        <FontAwesomeIcon icon={faPaperPlane} className="-ml-0.5" />
-                    </button>
-                </form>
-            </div>
+      <div className="fixed inset-0 z-[5000] bg-surface text-on-surface flex items-center justify-center p-6 font-sans">
+        <div className="max-w-md w-full bg-surface-container-low border border-white/10 rounded-3xl p-8 text-center shadow-2xl space-y-4">
+          <div className="w-14 h-14 rounded-full bg-primary-container/25 border border-primary/30 text-primary flex items-center justify-center mx-auto">
+            <span className="material-symbols-outlined text-[28px]">psychology</span>
+          </div>
+          <h1 className="text-lg font-bold text-on-surface">No hay una práctica activa</h1>
+          <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed">
+            Seleccioná un curso en Mis Cursos para iniciar una sesión personalizada con el Tutor IA.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate("/mis-cursos")}
+            className="px-6 py-2.5 rounded-full bg-primary-container text-white text-xs font-bold hover:brightness-110 transition-all shadow-md"
+          >
+            Ir a Mis Cursos
+          </button>
         </div>
+      </div>
     );
+  }
+
+  return (
+    <>
+      <AiTutorChatPanel
+        variant="fullscreen"
+        courseName={courseName}
+        scenarios={scenarios}
+        currentSc={currentSc}
+        currentQ={currentQ}
+        activeQuestionObj={activeQuestionObj}
+        messages={messages}
+        input={input}
+        onInputChange={setInput}
+        onSend={() => handleSendInternal(input, messagesRef.current)}
+        isResponding={isTyping}
+        isListening={isRecording}
+        onToggleVoiceInput={handleToggleVoiceInput}
+        tutorVoice={tutorVoice}
+        onChangeTutorVoice={handleChangeTutorVoice}
+        isAutoSpeakEnabled={isAutoSpeakEnabled}
+        onToggleAutoSpeak={() => {
+          const next = !isAutoSpeakEnabled;
+          setIsAutoSpeakEnabled(next);
+          if (!next) stopSpeaking();
+        }}
+        playingAudioKey={playingDialogueIdx}
+        loadingAudioKey={loadingAudioIdx}
+        loadingAudioStatus={loadingAudioStatus}
+        onSpeakMessage={(content, msgAudioKey) => speakText(content, msgAudioKey)}
+        onSelectQuestion={handleSelectMaterialQuestionInTutor}
+        onNextQuestion={handleAdvanceMaterialQuestionInTutor}
+        canEditQuestions={canEditCourseQuestions}
+        onOpenQuestionEditor={() => setIsQuestionEditorOpen(true)}
+        messagesEndRef={messagesEndRef}
+        onCollapse={() => handleReturnToCourse(true)}
+        onBack={() => handleReturnToCourse(false)}
+        onClose={() => handleReturnToCourse(false)}
+        showAutoModeToggle
+        isAutoMode={isAutoMode}
+        onToggleAutoMode={() => {
+          const nextMode = !isAutoMode;
+          setIsAutoMode(nextMode);
+          isAutoModeRef.current = nextMode;
+          if (nextMode && !isRecording) {
+            stopSpeaking();
+            startVoiceRecording();
+          } else if (!nextMode && isRecording) {
+            stopVoiceRecording();
+          }
+        }}
+        inputAutoFocus
+      />
+
+      <CourseQuestionEditorModal
+        isOpen={isQuestionEditorOpen}
+        courseId={courseId}
+        courseName={courseName}
+        scenarios={scenarios}
+        initialScenarioIdx={currentSc}
+        token={token}
+        apiUrl={API_URL}
+        onClose={() => setIsQuestionEditorOpen(false)}
+        onSaved={handleSavedEditedQuestions}
+      />
+    </>
+  );
 };
 
 export default StudentChat;

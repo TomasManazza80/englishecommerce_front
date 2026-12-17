@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useContext, useRef } from "react";
 import axios from "axios";
 import { motion, AnimatePresence } from "framer-motion";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { jwtDecode } from "jwt-decode";
 import authContext from "../../store/store";
 import Swal from "sweetalert2";
@@ -32,15 +32,10 @@ import {
   canPrintFile,
   getSafeWebPreviewUrl
 } from "../../utils/mapPrintPolicy";
-import {
-  TUTOR_VOICES,
-  TUTOR_VOICE_STORAGE_KEY,
-  getSavedTutorVoice,
-  fetchNeuralTtsUrl,
-  cancelPendingTts,
-  playBrowserFallbackSpeech
-} from "../../utils/neuralTts";
 import { resolveCourseScenarios } from "../../utils/courseQuestions";
+import { useTutorSpeech } from "../../hooks/useTutorSpeech";
+import AiTutorChatPanel from "../../components/AiTutorChatPanel";
+import CourseQuestionEditorModal from "../../components/CourseQuestionEditorModal";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -509,6 +504,7 @@ export default function MisCursos({
   onEditQuestions = null
 } = {}) {
   const authCtx = useContext(authContext);
+  const location = useLocation();
   const navigate = useNavigate();
 
   const [infoproductos, setInfoproductos] = useState([]);
@@ -525,7 +521,6 @@ export default function MisCursos({
   // Reader & Viewer state
   const [currentPage, setCurrentPage] = useState(1);
   const [zoomLevel, setZoomLevel] = useState(100);
-  const [playingDialogueIdx, setPlayingDialogueIdx] = useState(null);
   const [viewFormat, setViewFormat] = useState("interactive"); // 'interactive' | 'embed'
   const [viewerBlackout, setViewerBlackout] = useState(false);
   const [isViewerExpanded, setIsViewerExpanded] = useState(false);
@@ -567,19 +562,19 @@ export default function MisCursos({
   const [chatInput, setChatInput] = useState("");
   const [isAiResponding, setIsAiResponding] = useState(false);
   const [isAiListening, setIsAiListening] = useState(false);
-  const [tutorVoice, setTutorVoice] = useState(getSavedTutorVoice);
-  const [loadingAudioIdx, setLoadingAudioIdx] = useState(null);
-  const [loadingAudioStatus, setLoadingAudioStatus] = useState("Cargando voz...");
   const [isAutoSpeakEnabled, setIsAutoSpeakEnabled] = useState(true);
   const [isQuestionEditorOpen, setIsQuestionEditorOpen] = useState(false);
-  const [editingScenarios, setEditingScenarios] = useState([]);
-  const [editorScenarioIdx, setEditorScenarioIdx] = useState(0);
-  const [editorQuestionIdx, setEditorQuestionIdx] = useState(0);
-  const [savingQuestions, setSavingQuestions] = useState(false);
   const chatMessagesEndRef = useRef(null);
   const recognitionRef = useRef(null);
-  const ttsAudioRef = useRef(null);
-  const ttsRequestSeqRef = useRef(0);
+  const {
+    playingDialogueIdx,
+    loadingAudioIdx,
+    loadingAudioStatus,
+    tutorVoice,
+    speakText,
+    stopSpeaking,
+    handleChangeTutorVoice
+  } = useTutorSpeech(API_URL);
 
   const fetchInfoproducts = async () => {
     setLoading(true);
@@ -1198,7 +1193,7 @@ export default function MisCursos({
     }
   };
 
-  const handleOpenCourse = (curso, forceAccess = false) => {
+  const handleOpenCourse = (curso, forceAccess = false, initialAiState = null) => {
     if (!forceAccess && !previewCourse && !hasGrantedAccess && authCtx.role !== "admin") {
       Swal.fire({
         icon: "warning",
@@ -1221,38 +1216,50 @@ export default function MisCursos({
     }
     setCurrentPage(1);
     setZoomLevel(100);
-    setCurrentSc(0);
-    setCurrentQ(0);
-    setChatMessages([]);
+    setCurrentSc(initialAiState?.scIdx ?? 0);
+    setCurrentQ(initialAiState?.qIdx ?? 0);
+    setChatMessages(Array.isArray(initialAiState?.messages) ? initialAiState.messages : []);
     setShowScSummary(false);
     resetQuestionMedia();
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const stopSpeaking = () => {
-    ttsRequestSeqRef.current += 1;
-    cancelPendingTts();
-    if (ttsAudioRef.current) {
-      try {
-        ttsAudioRef.current.pause();
-        ttsAudioRef.current.currentTime = 0;
-      } catch {
-        // Ignore audio reset errors
-      }
-      ttsAudioRef.current = null;
-    }
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
-    setLoadingAudioIdx(null);
-    setPlayingDialogueIdx(null);
-  };
-
   useEffect(() => {
-    return () => {
-      stopSpeaking();
-    };
-  }, []);
+    const resumeState = location.state;
+    if (!resumeState?.resumeCourseName && !resumeState?.resumeCourseId) return;
+    if (loading || previewCourse) return;
+
+    const target = infoproductos.find(
+      (c) =>
+        (resumeState.resumeCourseId && String(c.id) === String(resumeState.resumeCourseId)) ||
+        (resumeState.resumeCourseName && c.nombre === resumeState.resumeCourseName)
+    );
+    if (!target) return;
+
+    const hasUpdatedScenarios =
+      Array.isArray(resumeState.resumeScenarios) && resumeState.resumeScenarios.length > 0;
+    const courseToOpen = hasUpdatedScenarios
+      ? { ...target, speakingActivities: resumeState.resumeScenarios }
+      : target;
+
+    if (hasUpdatedScenarios) {
+      setInfoproductos((prev) =>
+        prev.map((c) => (c.id === courseToOpen.id ? courseToOpen : c))
+      );
+    }
+
+    handleOpenCourse(courseToOpen, false, {
+      scIdx: Number.isInteger(resumeState.resumeScenarioIdx) ? resumeState.resumeScenarioIdx : 0,
+      qIdx: Number.isInteger(resumeState.resumeQuestionIdx) ? resumeState.resumeQuestionIdx : 0,
+      messages: Array.isArray(resumeState.resumeMessages) ? resumeState.resumeMessages : []
+    });
+
+    if (typeof resumeState.resumeAutoSpeak === "boolean") {
+      setIsAutoSpeakEnabled(resumeState.resumeAutoSpeak);
+    }
+    setIsAiModalOpen(Boolean(resumeState.resumeAiModal));
+    navigate(location.pathname, { replace: true, state: null });
+  }, [location.state, loading, infoproductos, previewCourse]);
 
   const handleCloseCourse = () => {
     stopScenarioRecording();
@@ -1265,98 +1272,6 @@ export default function MisCursos({
     setSelectedFile(null);
   };
 
-  const speakText = async (text, idx = null, voiceOverride = tutorVoice) => {
-    if (idx !== null && (playingDialogueIdx === idx || loadingAudioIdx === idx)) {
-      stopSpeaking();
-      return;
-    }
-
-    stopSpeaking();
-    const requestId = ttsRequestSeqRef.current;
-
-    if (!String(text || "").trim()) return;
-
-    setLoadingAudioIdx(idx);
-    setLoadingAudioStatus("Cargando voz...");
-
-    try {
-      const audioUrl = await fetchNeuralTtsUrl({
-        apiUrl: API_URL,
-        text,
-        voice: voiceOverride,
-        rate: 0.98,
-        onStatus: (statusText) => {
-          if (requestId === ttsRequestSeqRef.current && statusText) {
-            setLoadingAudioStatus(statusText);
-          }
-        }
-      });
-
-      if (requestId !== ttsRequestSeqRef.current) return;
-      if (!audioUrl) throw new Error("Audio URL unavailable");
-
-      const audio = new Audio(audioUrl);
-      audio.preload = "auto";
-      audio.volume = 0.92;
-      ttsAudioRef.current = audio;
-
-      audio.onended = () => {
-        if (ttsAudioRef.current === audio) {
-          ttsAudioRef.current = null;
-        }
-        if (requestId === ttsRequestSeqRef.current) {
-          setPlayingDialogueIdx(null);
-        }
-      };
-
-      audio.onerror = () => {
-        if (ttsAudioRef.current === audio) {
-          ttsAudioRef.current = null;
-        }
-        if (requestId === ttsRequestSeqRef.current) {
-          setPlayingDialogueIdx(null);
-        }
-      };
-
-      setLoadingAudioIdx(null);
-      setPlayingDialogueIdx(idx);
-      await audio.play();
-    } catch (err) {
-      if (requestId !== ttsRequestSeqRef.current) return;
-      setLoadingAudioIdx(null);
-
-      // Si fue cancelado o el navegador bloqueó el autoplay, no reproducir voz robótica como fallback
-      if (err?.name === "NotAllowedError" || err?.name === "AbortError") {
-        setPlayingDialogueIdx(null);
-        return;
-      }
-
-      console.warn("Neural TTS fallback to browser speech:", err?.message || err);
-      setPlayingDialogueIdx(idx);
-      playBrowserFallbackSpeech({
-        text,
-        voiceId: voiceOverride,
-        rate: 0.98,
-        onEnd: () => {
-          if (requestId === ttsRequestSeqRef.current) setPlayingDialogueIdx(null);
-        },
-        onError: () => {
-          if (requestId === ttsRequestSeqRef.current) setPlayingDialogueIdx(null);
-        }
-      });
-    }
-  };
-
-  const handleChangeTutorVoice = (nextVoice) => {
-    setTutorVoice(nextVoice);
-    try {
-      localStorage.setItem(TUTOR_VOICE_STORAGE_KEY, nextVoice);
-    } catch {
-      // Ignore storage write errors
-    }
-    stopSpeaking();
-  };
-
   const canEditCourseQuestions = authCtx.role === "admin" || Boolean(onEditQuestions);
 
   const handleOpenQuestionEditor = () => {
@@ -1366,99 +1281,25 @@ export default function MisCursos({
       onEditQuestions(selectedCourse);
       return;
     }
-    const cloned = JSON.parse(JSON.stringify(activeScenariosList || []));
-    setEditingScenarios(cloned);
-    setEditorScenarioIdx(Math.min(currentSc, Math.max(0, cloned.length - 1)));
-    setEditorQuestionIdx(0);
     setIsQuestionEditorOpen(true);
   };
 
-  const handleSaveEditedQuestions = async () => {
-    if (!selectedCourse?.id || savingQuestions) return;
+  const handleSavedEditedQuestions = (cleaned) => {
+    if (!selectedCourse) return;
+    setSelectedCourse((prev) => (prev ? { ...prev, speakingActivities: cleaned } : prev));
+    setInfoproductos((prev) =>
+      prev.map((c) => (c.id === selectedCourse.id ? { ...c, speakingActivities: cleaned } : c))
+    );
+    setCurrentSc(0);
+    setCurrentQ(0);
 
-    const cleaned = (editingScenarios || [])
-      .map((sc, sIdx) => ({
-        num: String(sIdx + 1).padStart(2, "0"),
-        emoji: String(sc.emoji || "🗣️").trim() || "🗣️",
-        title: String(sc.title || `Scenario ${sIdx + 1}`).trim(),
-        topics: Array.isArray(sc.topics)
-          ? sc.topics.map((t) => String(t).trim()).filter(Boolean)
-          : [],
-        questions: (Array.isArray(sc.questions) ? sc.questions : [])
-          .map((qItem) => ({
-            q: String(qItem?.q || "").trim(),
-            hint:
-              String(qItem?.hint || "").trim() ||
-              "Use complete sentences and clear pronunciation.",
-            vocab: Array.isArray(qItem?.vocab)
-              ? qItem.vocab.map((v) => String(v).trim()).filter(Boolean)
-              : []
-          }))
-          .filter((qItem) => qItem.q.length > 0)
-      }))
-      .filter((sc) => sc.title && sc.questions.length > 0);
-
-    if (cleaned.length === 0) {
-      Swal.fire({
-        icon: "warning",
-        title: "Agrega al menos una pregunta",
-        text: "Cada escenario guardado debe tener título y al menos una pregunta en inglés.",
-        background: "#1e192b",
-        color: "#e8def9",
-        confirmButtonColor: "#7c3aed"
-      });
-      return;
-    }
-
-    setSavingQuestions(true);
-    try {
-      await axios.put(
-        `${API_URL}/products/${selectedCourse.id}`,
-        { speakingActivities: cleaned },
-        {
-          headers: authCtx.token ? { Authorization: `Bearer ${authCtx.token}` } : {}
-        }
-      );
-
-      setSelectedCourse((prev) => (prev ? { ...prev, speakingActivities: cleaned } : prev));
-      setInfoproductos((prev) =>
-        prev.map((c) => (c.id === selectedCourse.id ? { ...c, speakingActivities: cleaned } : c))
-      );
-      setCurrentSc(0);
-      setCurrentQ(0);
-      setIsQuestionEditorOpen(false);
-
-      if (isAiModalOpen) {
-        const firstSc = cleaned[0];
-        const firstQ = firstSc?.questions?.[0];
-        if (firstQ?.q) {
-          const updatedGreeting = `I updated our practice questions for "${selectedCourse?.nombre}". Let's practice "${firstSc.title}":\n\n"${firstQ.q}"`;
-          setChatMessages((prev) => [...prev, { role: "ai", content: updatedGreeting }]);
-        }
+    if (isAiModalOpen) {
+      const firstSc = cleaned[0];
+      const firstQ = firstSc?.questions?.[0];
+      if (firstQ?.q) {
+        const updatedGreeting = `I updated our practice questions for "${selectedCourse?.nombre}". Let's practice "${firstSc.title}":\n\n"${firstQ.q}"`;
+        setChatMessages((prev) => [...prev, { role: "ai", content: updatedGreeting }]);
       }
-
-      Swal.fire({
-        icon: "success",
-        title: "Preguntas guardadas",
-        text: `Se actualizaron ${cleaned.length} escenario(s) para "${selectedCourse.nombre}".`,
-        background: "#1e192b",
-        color: "#e8def9",
-        confirmButtonColor: "#7c3aed",
-        timer: 2200,
-        showConfirmButton: false
-      });
-    } catch (err) {
-      console.error("Error guardando preguntas del curso:", err);
-      Swal.fire({
-        icon: "error",
-        title: "No se pudieron guardar las preguntas",
-        text: err.response?.data?.error || err.message || "Intenta nuevamente.",
-        background: "#1e192b",
-        color: "#e8def9",
-        confirmButtonColor: "#7c3aed"
-      });
-    } finally {
-      setSavingQuestions(false);
     }
   };
 
@@ -3220,283 +3061,60 @@ export default function MisCursos({
               initial={{ scale: 0.95, y: 20 }}
               animate={{ scale: 1, y: 0 }}
               exit={{ scale: 0.95, y: 20 }}
-              className="bg-surface-container-low border border-white/10 rounded-3xl w-full max-w-2xl h-[85vh] max-h-[700px] flex flex-col shadow-2xl overflow-hidden"
+              className="w-full max-w-2xl"
             >
-              {/* Modal Header */}
-              <div className="bg-surface-container-lowest/90 px-6 py-4 border-b border-white/10 flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-full bg-primary-container text-white flex items-center justify-center shrink-0 shadow-md">
-                    <span className="material-symbols-outlined text-[22px]">psychology</span>
-                  </div>
-                  <div className="flex flex-col min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-bold text-on-surface truncate">
-                        Tutor IA • {selectedCourse?.nombre || "Práctica Oral"}
-                      </span>
-                      <span className="w-2 h-2 rounded-full bg-secondary animate-pulse shrink-0"></span>
-                    </div>
-                    <span className="text-[11px] text-on-surface-variant truncate">
-                      Powered by Google Gemini • Voz Neural Humana HD
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                  <select
-                    value={tutorVoice}
-                    onChange={(e) => handleChangeTutorVoice(e.target.value)}
-                    aria-label="Seleccionar voz del Tutor IA"
-                    title="Elegir voz humana del Tutor IA"
-                    className="hidden sm:block h-8 px-2.5 rounded-full bg-surface-container-high border border-white/10 text-[11px] font-medium text-on-surface outline-none focus:border-primary/50 cursor-pointer"
-                  >
-                    {TUTOR_VOICES.map((v) => (
-                      <option key={v.id} value={v.id} className="bg-[#1b1528] text-white">
-                        {v.label}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !isAutoSpeakEnabled;
-                      setIsAutoSpeakEnabled(next);
-                      if (!next) stopSpeaking();
-                    }}
-                    title={isAutoSpeakEnabled ? "Silenciar lectura automática" : "Activar lectura automática"}
-                    className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
-                      isAutoSpeakEnabled
-                        ? "bg-primary/20 text-primary hover:bg-primary/30"
-                        : "bg-surface-container-high text-on-surface-variant hover:text-on-surface"
-                    }`}
-                  >
-                    <span className="material-symbols-outlined text-[18px]">
-                      {isAutoSpeakEnabled ? "volume_up" : "volume_off"}
-                    </span>
-                  </button>
-                  <Link
-                    to="/chat"
-                    state={{
-                      courseId: selectedCourse?.id,
-                      courseName: selectedCourse?.nombre,
-                      courseCategory: selectedCourse?.categoria,
-                      courseLevel: selectedCourse?.subcategoria,
-                      courseAudience: selectedCourse?.audience,
-                      courseInfo: selectedCourse?.descripcion,
-                      courseFiles: selectedCourse?.archivos || [],
-                      speakingActivities: activeScenariosList,
-                      activeScenario,
-                      activeQuestion: activeQuestionObj?.q || ""
-                    }}
-                    title="Abrir en pantalla completa"
-                    className="w-8 h-8 rounded-full bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center transition-colors"
-                  >
-                    <span className="material-symbols-outlined text-[18px]">open_in_full</span>
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={handleCloseAiModal}
-                    className="w-8 h-8 rounded-full bg-surface-container-high text-on-surface-variant hover:text-white hover:bg-surface-container-highest flex items-center justify-center transition-colors"
-                  >
-                    <span className="material-symbols-outlined text-[18px]">close</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Preguntas del Material (Selector rápido + Edición Admin) */}
-              <div className="bg-surface-container/80 px-4 sm:px-6 py-2.5 border-b border-white/10 flex flex-col gap-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0 flex-1">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-secondary shrink-0">
-                      Pregunta del material:
-                    </span>
-                    <select
-                      value={`${currentSc}:${currentQ}`}
-                      onChange={(e) => {
-                        const [sIdx, qIdx] = e.target.value.split(":").map(Number);
-                        handleSelectMaterialQuestionInTutor(sIdx, qIdx);
-                      }}
-                      aria-label="Seleccionar pregunta del material"
-                      className="flex-1 min-w-0 h-8 px-2.5 rounded-xl bg-surface-container-lowest border border-white/10 text-xs text-on-surface outline-none focus:border-primary/50 truncate cursor-pointer"
-                    >
-                      {activeScenariosList.map((scItem, sIdx) =>
-                        (scItem.questions || []).map((qItem, qIdx) => (
-                          <option
-                            key={`${sIdx}:${qIdx}`}
-                            value={`${sIdx}:${qIdx}`}
-                            className="bg-[#1b1528] text-white"
-                          >
-                            {scItem.num || sIdx + 1}.{qIdx + 1} · {scItem.title} — {qItem.q}
-                          </option>
-                        ))
-                      )}
-                    </select>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={handleAdvanceMaterialQuestionInTutor}
-                      className="h-8 px-3 rounded-xl bg-primary/20 hover:bg-primary/30 text-primary text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
-                      title="Practicar la siguiente pregunta del material"
-                    >
-                      <span>Siguiente</span>
-                      <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
-                    </button>
-                    {canEditCourseQuestions && (
-                      <button
-                        type="button"
-                        onClick={handleOpenQuestionEditor}
-                        className="h-8 px-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
-                        title="Editar preguntas del material como administrador"
-                      >
-                        <span className="material-symbols-outlined text-[14px]">edit</span>
-                        <span>Editar</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {activeQuestionObj?.hint && (
-                  <p className="text-[11px] text-on-surface-variant truncate">
-                    <span className="text-primary font-semibold">Tip:</span> {activeQuestionObj.hint}
-                  </p>
-                )}
-              </div>
-
-              {/* Chat Messages Body */}
-              <div data-lenis-prevent className="flex-1 overflow-y-auto p-4 sm:p-6 flex flex-col gap-4">
-                {chatMessages.map((msg, idx) => {
-                  const isAi = msg.role === "ai";
-                  return (
-                    <div
-                      key={idx}
-                      className={`flex flex-col ${isAi ? "items-start" : "items-end"} gap-1.5 max-w-[85%] ${
-                        isAi ? "self-start" : "self-end"
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 text-[10px] text-outline px-1">
-                        <span>{isAi ? "Tutor IA" : "Tú"}</span>
-                        {isAi && (() => {
-                          const msgAudioKey = `ai-msg-${idx}`;
-                          const isLoadingThis = loadingAudioIdx === msgAudioKey;
-                          const isPlayingThis = playingDialogueIdx === msgAudioKey;
-                          return (
-                            <button
-                              type="button"
-                              onClick={() => speakText(msg.content, msgAudioKey)}
-                              title={isPlayingThis ? "Detener audio" : "Escuchar pronunciación con voz humana HD"}
-                              className={`transition-colors flex items-center gap-1 ${
-                                isPlayingThis || isLoadingThis
-                                  ? "text-primary font-semibold"
-                                  : "hover:text-primary"
-                              }`}
-                            >
-                              <span className={`material-symbols-outlined text-[14px] ${isLoadingThis ? "animate-pulse" : ""}`}>
-                                {isPlayingThis ? "stop_circle" : isLoadingThis ? "graphic_eq" : "volume_up"}
-                              </span>
-                              <span>
-                                {isLoadingThis ? loadingAudioStatus : isPlayingThis ? "Detener" : "Escuchar"}
-                              </span>
-                            </button>
-                          );
-                        })()}
-                      </div>
-
-                      <div
-                        className={`p-3.5 rounded-2xl text-xs sm:text-sm leading-relaxed ${
-                          isAi
-                            ? "bg-surface-container text-on-surface border border-white/5 rounded-tl-sm"
-                            : "bg-primary-container text-white rounded-tr-sm shadow-md"
-                        }`}
-                      >
-                        {msg.content}
-                      </div>
-
-                      {msg.corrections && msg.corrections.length > 0 && (
-                        <div className="mt-1 w-full bg-surface-container-lowest/80 border border-secondary/20 rounded-xl p-3 flex flex-col gap-2 text-xs">
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-secondary flex items-center gap-1">
-                            <span className="material-symbols-outlined text-[14px]">auto_fix_high</span>
-                            Corrección y Recomendación:
-                          </span>
-                          {msg.corrections.map((corr, cIdx) => (
-                            <div key={cIdx} className="flex flex-col gap-1 text-[11px]">
-                              {corr.incorrect && (
-                                <div className="text-error flex items-center gap-1">
-                                  <span>✕</span>
-                                  <span className="line-through">{corr.incorrect}</span>
-                                </div>
-                              )}
-                              {corr.correct && (
-                                <div className="text-emerald-400 font-bold flex items-center gap-1">
-                                  <span>✓</span>
-                                  <span>{corr.correct}</span>
-                                </div>
-                              )}
-                              {corr.explanation && (
-                                <p className="text-on-surface-variant italic mt-0.5">{corr.explanation}</p>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-
-                {isAiResponding && (
-                  <div className="flex items-center gap-2 p-3 rounded-2xl bg-surface-container text-on-surface-variant text-xs w-fit border border-white/5 self-start">
-                    <span className="w-2 h-2 rounded-full bg-primary animate-ping"></span>
-                    <span>El tutor IA está formulando la respuesta...</span>
-                  </div>
-                )}
-
-                <div ref={chatMessagesEndRef} />
-              </div>
-
-              {/* Input Area */}
-              <div className="p-3 sm:p-4 bg-surface-container-lowest border-t border-white/10 flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleToggleAiVoiceInput}
-                  title={isAiListening ? "Detener grabación" : "Hablar con micrófono"}
-                  className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 transition-all ${
-                    isAiListening
-                      ? "bg-error text-white animate-pulse shadow-[0_0_16px_rgba(239,68,68,0.6)]"
-                      : "bg-surface-container-high hover:bg-surface-container-highest text-primary"
-                  }`}
-                >
-                  <span className="material-symbols-outlined text-[20px]">
-                    {isAiListening ? "mic_off" : "mic"}
-                  </span>
-                </button>
-
-                <input
-                  type="text"
-                  value={chatInput}
-                  onChange={(e) => setChatInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      handleSendChatMessage();
-                    }
-                  }}
-                  placeholder={
-                    isAiListening
-                      ? "Escuchando tu voz... habla en inglés"
-                      : "Escribe tu respuesta o presiona el micro para hablar..."
-                  }
-                  className="flex-1 bg-surface-container text-on-surface text-xs sm:text-sm rounded-full px-4 py-2.5 outline-none placeholder:text-outline border border-white/5 focus:border-primary/50 transition-colors"
-                />
-
-                <button
-                  type="button"
-                  onClick={() => handleSendChatMessage()}
-                  disabled={!chatInput.trim() || isAiResponding}
-                  className="w-11 h-11 rounded-full bg-primary-container disabled:opacity-40 text-white flex items-center justify-center shrink-0 hover:scale-105 active:scale-95 transition-all shadow-md"
-                >
-                  <span className="material-symbols-outlined text-[18px]">send</span>
-                </button>
-              </div>
+              <AiTutorChatPanel
+                variant="modal"
+                courseName={selectedCourse?.nombre}
+                scenarios={activeScenariosList}
+                currentSc={currentSc}
+                currentQ={currentQ}
+                activeQuestionObj={activeQuestionObj}
+                messages={chatMessages}
+                input={chatInput}
+                onInputChange={setChatInput}
+                onSend={() => handleSendChatMessage()}
+                isResponding={isAiResponding}
+                isListening={isAiListening}
+                onToggleVoiceInput={handleToggleAiVoiceInput}
+                tutorVoice={tutorVoice}
+                onChangeTutorVoice={handleChangeTutorVoice}
+                isAutoSpeakEnabled={isAutoSpeakEnabled}
+                onToggleAutoSpeak={() => {
+                  const next = !isAutoSpeakEnabled;
+                  setIsAutoSpeakEnabled(next);
+                  if (!next) stopSpeaking();
+                }}
+                playingAudioKey={playingDialogueIdx}
+                loadingAudioKey={loadingAudioIdx}
+                loadingAudioStatus={loadingAudioStatus}
+                onSpeakMessage={(content, msgAudioKey) => speakText(content, msgAudioKey)}
+                onSelectQuestion={handleSelectMaterialQuestionInTutor}
+                onNextQuestion={handleAdvanceMaterialQuestionInTutor}
+                canEditQuestions={canEditCourseQuestions}
+                onOpenQuestionEditor={handleOpenQuestionEditor}
+                messagesEndRef={chatMessagesEndRef}
+                expandLinkTo="/chat"
+                expandLinkState={{
+                  courseId: selectedCourse?.id,
+                  courseName: selectedCourse?.nombre,
+                  courseCategory: selectedCourse?.categoria,
+                  courseLevel: selectedCourse?.subcategoria,
+                  courseAudience: selectedCourse?.audience,
+                  courseInfo: selectedCourse?.descripcion,
+                  courseFiles: selectedCourse?.archivos || [],
+                  speakingActivities: activeScenariosList,
+                  activeScenario,
+                  activeQuestion: activeQuestionObj?.q || "",
+                  initialScenarioIdx: currentSc,
+                  initialQuestionIdx: currentQ,
+                  initialMessages: chatMessages,
+                  initialAutoSpeak: isAutoSpeakEnabled,
+                  returnPath: location.pathname
+                }}
+                onBeforeExpand={stopSpeaking}
+                onClose={handleCloseAiModal}
+              />
             </motion.div>
           </motion.div>
         )}
@@ -3505,345 +3123,17 @@ export default function MisCursos({
       {/* ======================================================== */}
       {/* 4. EDITOR ADMIN DE PREGUNTAS DEL MATERIAL (EN LINEA)     */}
       {/* ======================================================== */}
-      <AnimatePresence>
-        {isQuestionEditorOpen && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[7000] bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-6"
-          >
-            <motion.div
-              initial={{ scale: 0.96, y: 16 }}
-              animate={{ scale: 1, y: 0 }}
-              exit={{ scale: 0.96, y: 16 }}
-              className="bg-surface-container-low border border-white/10 rounded-3xl w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden"
-            >
-              <div className="bg-surface-container-lowest/90 px-6 py-4 border-b border-white/10 flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-secondary block">
-                    Modo Administrador
-                  </span>
-                  <h3 className="text-base font-bold text-on-surface truncate">
-                    Editar Preguntas del Material • {selectedCourse?.nombre}
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsQuestionEditorOpen(false)}
-                  className="w-8 h-8 rounded-full bg-surface-container-high text-on-surface-variant hover:text-white flex items-center justify-center transition-colors shrink-0"
-                >
-                  <span className="material-symbols-outlined text-[18px]">close</span>
-                </button>
-              </div>
-
-              <div data-lenis-prevent className="flex-1 overflow-y-auto p-5 grid grid-cols-1 md:grid-cols-12 gap-5">
-                {/* Escenarios */}
-                <div className="md:col-span-4 flex flex-col gap-2">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-xs font-bold uppercase tracking-wider text-on-surface-variant">
-                      Escenarios ({editingScenarios.length})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextIdx = editingScenarios.length;
-                        setEditingScenarios((prev) => [
-                          ...prev,
-                          {
-                            num: String(nextIdx + 1).padStart(2, "0"),
-                            emoji: "💬",
-                            title: `${selectedCourse?.nombre || "Material"} — Escenario ${nextIdx + 1}`,
-                            topics: ["speaking", "vocabulary"],
-                            questions: [
-                              {
-                                q: "",
-                                hint: "Use complete sentences and clear pronunciation.",
-                                vocab: []
-                              }
-                            ]
-                          }
-                        ]);
-                        setEditorScenarioIdx(nextIdx);
-                        setEditorQuestionIdx(0);
-                      }}
-                      className="text-xs font-semibold text-primary hover:underline"
-                    >
-                      + Nuevo
-                    </button>
-                  </div>
-
-                  <div className="flex flex-col gap-2 max-h-[380px] overflow-y-auto pr-1">
-                    {editingScenarios.map((scItem, sIdx) => (
-                      <div
-                        key={sIdx}
-                        onClick={() => {
-                          setEditorScenarioIdx(sIdx);
-                          setEditorQuestionIdx(0);
-                        }}
-                        className={`p-3 rounded-2xl border cursor-pointer flex items-center justify-between gap-2 transition-colors ${
-                          sIdx === editorScenarioIdx
-                            ? "bg-primary-container/25 border-primary text-white"
-                            : "bg-surface-container border-white/5 text-on-surface-variant hover:text-on-surface"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span>{scItem.emoji || "🗣️"}</span>
-                          <div className="min-w-0">
-                            <p className="text-xs font-bold truncate">
-                              {scItem.title || `Escenario ${sIdx + 1}`}
-                            </p>
-                            <p className="text-[10px] opacity-75">
-                              {scItem.questions?.length || 0} pregunta(s)
-                            </p>
-                          </div>
-                        </div>
-                        {editingScenarios.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setEditingScenarios((prev) => prev.filter((_, i) => i !== sIdx));
-                              setEditorScenarioIdx(0);
-                              setEditorQuestionIdx(0);
-                            }}
-                            className="text-xs text-error/80 hover:text-error px-1.5"
-                            title="Eliminar escenario"
-                          >
-                            ✕
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Preguntas del escenario seleccionado */}
-                {(() => {
-                  const curSc = editingScenarios[editorScenarioIdx] || editingScenarios[0];
-                  const curQ = curSc?.questions?.[editorQuestionIdx] || curSc?.questions?.[0];
-                  if (!curSc) return null;
-
-                  return (
-                    <div className="md:col-span-8 bg-surface-container rounded-2xl p-4 border border-white/10 flex flex-col gap-4">
-                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                        <div className="sm:col-span-2">
-                          <label className="text-[10px] uppercase tracking-wider text-on-surface-variant font-bold block mb-1">
-                            Emoji
-                          </label>
-                          <input
-                            type="text"
-                            value={curSc.emoji || "🗣️"}
-                            onChange={(e) =>
-                              setEditingScenarios((prev) =>
-                                prev.map((item, i) =>
-                                  i === editorScenarioIdx ? { ...item, emoji: e.target.value } : item
-                                )
-                              )
-                            }
-                            className="w-full h-9 px-2 rounded-xl bg-surface-container-lowest border border-white/10 text-center text-sm text-white"
-                          />
-                        </div>
-                        <div className="sm:col-span-10">
-                          <label className="text-[10px] uppercase tracking-wider text-on-surface-variant font-bold block mb-1">
-                            Título del Escenario
-                          </label>
-                          <input
-                            type="text"
-                            value={curSc.title || ""}
-                            onChange={(e) =>
-                              setEditingScenarios((prev) =>
-                                prev.map((item, i) =>
-                                  i === editorScenarioIdx ? { ...item, title: e.target.value } : item
-                                )
-                              )
-                            }
-                            className="w-full h-9 px-3 rounded-xl bg-surface-container-lowest border border-white/10 text-xs text-white"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {(curSc.questions || []).map((_, qIdx) => (
-                            <button
-                              key={qIdx}
-                              type="button"
-                              onClick={() => setEditorQuestionIdx(qIdx)}
-                              className={`h-8 px-3 rounded-xl text-xs font-semibold transition-colors ${
-                                qIdx === editorQuestionIdx
-                                  ? "bg-primary-container text-white"
-                                  : "bg-surface-container-lowest text-on-surface-variant border border-white/10"
-                              }`}
-                            >
-                              Pregunta {qIdx + 1}
-                            </button>
-                          ))}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const nextQIdx = (curSc.questions || []).length;
-                              setEditingScenarios((prev) =>
-                                prev.map((item, i) =>
-                                  i === editorScenarioIdx
-                                    ? {
-                                        ...item,
-                                        questions: [
-                                          ...(item.questions || []),
-                                          {
-                                            q: "",
-                                            hint: "Use complete sentences and clear pronunciation.",
-                                            vocab: []
-                                          }
-                                        ]
-                                      }
-                                    : item
-                                )
-                              );
-                              setEditorQuestionIdx(nextQIdx);
-                            }}
-                            className="h-8 px-3 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/20 text-white transition-colors"
-                          >
-                            + Pregunta
-                          </button>
-                        </div>
-
-                        {(curSc.questions || []).length > 1 && curQ && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingScenarios((prev) =>
-                                prev.map((item, i) =>
-                                  i === editorScenarioIdx
-                                    ? {
-                                        ...item,
-                                        questions: item.questions.filter((_, qi) => qi !== editorQuestionIdx)
-                                      }
-                                    : item
-                                )
-                              );
-                              setEditorQuestionIdx(0);
-                            }}
-                            className="text-xs text-error hover:underline"
-                          >
-                            Eliminar pregunta
-                          </button>
-                        )}
-                      </div>
-
-                      {curQ && (
-                        <div className="space-y-3">
-                          <div>
-                            <label className="text-[10px] uppercase tracking-wider text-on-surface-variant font-bold block mb-1">
-                              Pregunta en Inglés (relacionada al material)
-                            </label>
-                            <textarea
-                              rows={3}
-                              value={curQ.q || ""}
-                              placeholder="Escribe la pregunta en inglés sobre este material..."
-                              onChange={(e) =>
-                                setEditingScenarios((prev) =>
-                                  prev.map((item, i) =>
-                                    i === editorScenarioIdx
-                                      ? {
-                                          ...item,
-                                          questions: item.questions.map((qObj, qi) =>
-                                            qi === editorQuestionIdx ? { ...qObj, q: e.target.value } : qObj
-                                          )
-                                        }
-                                      : item
-                                  )
-                                )
-                              }
-                              className="w-full p-3 rounded-xl bg-surface-container-lowest border border-white/10 text-xs text-white placeholder:text-outline"
-                            />
-                          </div>
-
-                          <div>
-                            <label className="text-[10px] uppercase tracking-wider text-on-surface-variant font-bold block mb-1">
-                              Sugerencia / Hint para el Estudiante
-                            </label>
-                            <input
-                              type="text"
-                              value={curQ.hint || ""}
-                              onChange={(e) =>
-                                setEditingScenarios((prev) =>
-                                  prev.map((item, i) =>
-                                    i === editorScenarioIdx
-                                      ? {
-                                          ...item,
-                                          questions: item.questions.map((qObj, qi) =>
-                                            qi === editorQuestionIdx ? { ...qObj, hint: e.target.value } : qObj
-                                          )
-                                        }
-                                      : item
-                                  )
-                                )
-                              }
-                              className="w-full h-9 px-3 rounded-xl bg-surface-container-lowest border border-white/10 text-xs text-white"
-                            />
-                          </div>
-
-                          <div>
-                            <label className="text-[10px] uppercase tracking-wider text-on-surface-variant font-bold block mb-1">
-                              Vocabulario Clave (separado por comas)
-                            </label>
-                            <input
-                              type="text"
-                              value={Array.isArray(curQ.vocab) ? curQ.vocab.join(", ") : ""}
-                              onChange={(e) =>
-                                setEditingScenarios((prev) =>
-                                  prev.map((item, i) =>
-                                    i === editorScenarioIdx
-                                      ? {
-                                          ...item,
-                                          questions: item.questions.map((qObj, qi) =>
-                                            qi === editorQuestionIdx
-                                              ? {
-                                                  ...qObj,
-                                                  vocab: e.target.value
-                                                    .split(",")
-                                                    .map((v) => v.trim())
-                                                    .filter(Boolean)
-                                                }
-                                              : qObj
-                                          )
-                                        }
-                                      : item
-                                  )
-                                )
-                              }
-                              className="w-full h-9 px-3 rounded-xl bg-surface-container-lowest border border-white/10 text-xs text-white"
-                            />
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-              </div>
-
-              <div className="bg-surface-container-lowest/90 px-6 py-4 border-t border-white/10 flex items-center justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setIsQuestionEditorOpen(false)}
-                  className="px-4 py-2 rounded-full bg-surface-container-high text-xs font-semibold text-on-surface-variant hover:text-white transition-colors"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  disabled={savingQuestions}
-                  onClick={handleSaveEditedQuestions}
-                  className="px-5 py-2 rounded-full bg-primary-container text-xs font-bold text-white hover:brightness-110 disabled:opacity-50 transition-all"
-                >
-                  {savingQuestions ? "Guardando..." : "Guardar Preguntas del Material"}
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <CourseQuestionEditorModal
+        isOpen={isQuestionEditorOpen}
+        courseId={selectedCourse?.id}
+        courseName={selectedCourse?.nombre}
+        scenarios={activeScenariosList}
+        initialScenarioIdx={currentSc}
+        token={authCtx.token}
+        apiUrl={API_URL}
+        onClose={() => setIsQuestionEditorOpen(false)}
+        onSaved={handleSavedEditedQuestions}
+      />
     </div>
   );
 }
