@@ -1781,7 +1781,7 @@ export default function MisCursos({
           >
             {/* Top Fixed Header Bar */}
             <header className="sticky top-0 left-0 right-0 z-50 bg-surface-container-lowest/90 backdrop-blur-xl shadow-md border-b border-white/5">
-              <div className="h-16 max-w-7xl mx-auto px-6 lg:px-12 flex items-center justify-between gap-4">
+              <div className="h-16 w-full max-w-[1800px] mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
                 {/* Left: Back button & Breadcrumbs */}
                 <div className="flex items-center gap-4 min-w-0">
                   <button
@@ -1862,8 +1862,8 @@ export default function MisCursos({
             </header>
 
             {/* Sub-Header / Tool Bar Strip */}
-            <div className="w-full bg-surface-container-lowest/80 backdrop-blur-md px-6 lg:px-12 py-2 border-b border-white/5 shadow-sm">
-              <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+            <div className="w-full bg-surface-container-lowest/80 backdrop-blur-md px-4 sm:px-6 lg:px-8 py-2 border-b border-white/5 shadow-sm">
+              <div className="w-full max-w-[1800px] mx-auto flex flex-wrap items-center justify-between gap-3">
                 {/* Left: File metadata & scenario indicator */}
                 <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-wrap">
                   <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-secondary-container text-on-secondary-container text-xs font-semibold">
@@ -1886,31 +1886,33 @@ export default function MisCursos({
                 </div>
 
                 {/* Right: View Switcher */}
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setViewFormat((vf) => (vf === "interactive" ? "embed" : "interactive"))}
-                    className="px-3.5 py-1 rounded-full bg-surface-container-high text-on-surface hover:bg-surface-container-highest transition-colors text-xs font-semibold flex items-center gap-1.5 border border-white/5"
-                  >
-                    <span className="material-symbols-outlined text-[16px] text-primary">
-                      {viewFormat === "interactive" ? "visibility" : "layers"}
-                    </span>
-                    <span>
-                      {viewFormat === "interactive"
-                        ? isPdfFile(selectedFile)
-                          ? "Ver Documento PDF Original"
-                          : "Ver Archivo del Curso"
-                        : "Ver Escenarios Interactivos"}
-                    </span>
-                  </button>
-                </div>
+                {selectedFile && (
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setViewFormat((vf) => (vf === "interactive" ? "embed" : "interactive"))}
+                      className="px-3.5 py-1 rounded-full bg-surface-container-high text-on-surface hover:bg-surface-container-highest transition-colors text-xs font-semibold flex items-center gap-1.5 border border-white/5"
+                    >
+                      <span className="material-symbols-outlined text-[16px] text-primary">
+                        {viewFormat === "interactive" ? "visibility" : "layers"}
+                      </span>
+                      <span>
+                        {viewFormat === "interactive"
+                          ? isPdfFile(selectedFile)
+                            ? "Ver Documento PDF Original"
+                            : "Ver Archivo del Curso"
+                          : "Ver Escenarios Interactivos"}
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* Main Content Layout Grid (4 cols Sidebar / 8 cols Scenarios Content) */}
-            <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-12 py-8 flex-1">
+            {/* Main Content Layout Grid (Compact Left Sidebar + Wide/Centered Content) */}
+            <div className="w-full max-w-[1800px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 flex-1">
               {/* Course Hero Banner */}
-              <div className="mb-8 bg-surface-container rounded-3xl p-3 sm:p-4 shadow-xl border border-white/5 overflow-hidden">
+              <div className="mb-6 sm:mb-8 bg-surface-container rounded-3xl p-3 sm:p-4 shadow-xl border border-white/5 overflow-hidden">
                 <div className="relative w-full h-48 sm:h-60 rounded-2xl overflow-hidden shadow-inner border border-white/5 bg-surface-container-lowest">
                   <img
                     src={
@@ -1935,154 +1937,172 @@ export default function MisCursos({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+              <div
+                data-testid="course-content-grid"
+                data-view-format={viewFormat}
+                className="grid grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)] xl:grid-cols-[280px_minmax(0,1fr)] gap-6 items-start"
+              >
                 {/* ======================================================== */}
-                {/* LEFT SIDEBAR: Course Resources (4 cols)                  */}
+                {/* LEFT SIDEBAR: Course Resources (far left, compact)       */}
                 {/* ======================================================== */}
-                <aside className="lg:col-span-4 flex flex-col gap-6 order-2 lg:order-1">
+                <aside className="flex flex-col gap-5 order-2 lg:order-1 min-w-0">
                   {/* Archivos y Recursos del Curso */}
-                  <div className="bg-surface-container rounded-3xl p-6 shadow-xl border border-white/5 flex flex-col gap-4">
-                    <div className="flex items-center justify-between border-b border-white/5 pb-3">
+                  <div className="bg-surface-container rounded-3xl p-4 sm:p-5 shadow-xl border border-white/5 flex flex-col gap-3.5">
+                    <div className="flex items-center justify-between gap-2 border-b border-white/5 pb-3">
                       <span className="text-[11px] uppercase tracking-wider text-outline font-bold">
                         Archivos y Recursos
                       </span>
-                      <span className="text-[10px] font-bold text-primary uppercase">
-                        {selectedCourse.archivos?.length || 4} Materiales
+                      <span className="text-[10px] font-bold text-primary uppercase shrink-0">
+                        {selectedCourse.archivos?.length ?? 0}{" "}
+                        {(selectedCourse.archivos?.length ?? 0) === 1 ? "Material" : "Materiales"}
                       </span>
                     </div>
 
                     <div className="flex flex-col gap-2.5">
-                      {(selectedCourse.archivos || []).map((archivo, aIdx) => {
-                        const isCurrent =
-                          selectedFile?.name === archivo.name &&
-                          (selectedFile?.url || "") === (archivo.url || "");
-                        const isVideo = isVideoFile(archivo);
-                        const isAudio = isAudioFile(archivo);
-                        const {
-                          allowView: canView,
-                          allowDownload: canDownload,
-                          allowPrint: canPrint
-                        } = getFilePermissions(archivo, selectedCourse);
-                        const permMeta = getFilePermissionBadgeMeta(archivo, selectedCourse);
+                      {(selectedCourse.archivos || []).length === 0 ? (
+                        <p className="text-[11px] text-on-surface-variant/80 leading-relaxed">
+                          Este curso no tiene archivos adjuntos.
+                        </p>
+                      ) : (
+                        (selectedCourse.archivos || []).map((archivo, aIdx) => {
+                          const isCurrent =
+                            selectedFile?.name === archivo.name &&
+                            (selectedFile?.url || "") === (archivo.url || "");
+                          const isVideo = isVideoFile(archivo);
+                          const isAudio = isAudioFile(archivo);
+                          const {
+                            allowView: canView,
+                            allowDownload: canDownload,
+                            allowPrint: canPrint
+                          } = getFilePermissions(archivo, selectedCourse);
+                          const permMeta = getFilePermissionBadgeMeta(archivo, selectedCourse);
 
-                        return (
-                          <div
-                            key={aIdx}
-                            onClick={() => {
-                              if (!canView) return;
-                              setSelectedFile(archivo);
-                              setViewFormat("embed");
-                              window.scrollTo({ top: 0, behavior: "smooth" });
-                            }}
-                            className={`p-3 rounded-2xl transition-all flex items-center justify-between gap-3 text-left border ${
-                              !canView
-                                ? "bg-surface-container-low/60 border-white/5 cursor-default opacity-85"
-                                : isCurrent
-                                ? "bg-primary-container/25 border-primary/40 shadow-lg ring-1 ring-primary/30 cursor-pointer"
-                                : "bg-surface-container-low hover:bg-surface-container-high border-white/5 cursor-pointer"
-                            }`}
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <div
-                                className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
-                                  isCurrent
-                                    ? "bg-primary-container text-white"
-                                    : "bg-surface-container-highest text-on-surface-variant"
-                                }`}
-                              >
-                                <span className="material-symbols-outlined text-[18px]">
-                                  {isVideo ? "smart_display" : isAudio ? "graphic_eq" : "description"}
-                                </span>
-                              </div>
-                              <div className="flex flex-col min-w-0">
-                                <span className={`text-xs font-bold truncate ${isCurrent ? "text-white" : "text-on-surface"}`}>
-                                  {archivo.name || archivo.nombre}
-                                </span>
-                                <div className="flex items-center gap-1.5 text-[10px] text-on-surface-variant flex-wrap">
-                                  <span>{archivo.size || "Material oficial"}</span>
-                                  <span>•</span>
-                                  <span
-                                    className={
-                                      canDownload && canPrint
-                                        ? "text-indigo-300 font-bold"
-                                        : canDownload
-                                        ? "text-emerald-400 font-bold"
-                                        : canPrint
-                                        ? "text-sky-300 font-bold"
-                                        : canView
-                                        ? "text-amber-300/90 font-semibold"
-                                        : "text-outline font-semibold"
-                                    }
+                          return (
+                            <div
+                              key={aIdx}
+                              onClick={() => {
+                                if (!canView) return;
+                                setSelectedFile(archivo);
+                                setViewFormat("embed");
+                                window.scrollTo({ top: 0, behavior: "smooth" });
+                              }}
+                              className={`p-3 rounded-2xl transition-all flex flex-col gap-2 text-left border ${
+                                !canView
+                                  ? "bg-surface-container-low/60 border-white/5 cursor-default opacity-85"
+                                  : isCurrent
+                                  ? "bg-primary-container/25 border-primary/40 shadow-lg ring-1 ring-primary/30 cursor-pointer"
+                                  : "bg-surface-container-low hover:bg-surface-container-high border-white/5 cursor-pointer"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2.5 min-w-0">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div
+                                    className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                                      isCurrent
+                                        ? "bg-primary-container text-white"
+                                        : "bg-surface-container-highest text-on-surface-variant"
+                                    }`}
                                   >
-                                    {permMeta.label}
-                                  </span>
-                                  {isCurrent && canView && (
-                                    <>
+                                    <span className="material-symbols-outlined text-[16px]">
+                                      {isVideo ? "smart_display" : isAudio ? "graphic_eq" : "description"}
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-col min-w-0">
+                                    <span className={`text-xs font-bold truncate ${isCurrent ? "text-white" : "text-on-surface"}`}>
+                                      {archivo.name || archivo.nombre}
+                                    </span>
+                                    <div className="flex items-center gap-1.5 text-[10px] text-on-surface-variant flex-wrap">
+                                      <span>{archivo.size || "Material oficial"}</span>
                                       <span>•</span>
-                                      <span className="text-secondary font-semibold flex items-center gap-1">
-                                        <span className="w-1.5 h-1.5 rounded-full bg-secondary animate-pulse"></span>
-                                        Activo
+                                      <span
+                                        className={
+                                          canDownload && canPrint
+                                            ? "text-indigo-300 font-bold"
+                                            : canDownload
+                                            ? "text-emerald-400 font-bold"
+                                            : canPrint
+                                            ? "text-sky-300 font-bold"
+                                            : canView
+                                            ? "text-amber-300/90 font-semibold"
+                                            : "text-outline font-semibold"
+                                        }
+                                      >
+                                        {permMeta.label}
                                       </span>
-                                    </>
+                                      {isCurrent && canView && (
+                                        <>
+                                          <span>•</span>
+                                          <span className="text-secondary font-semibold flex items-center gap-1">
+                                            <span className="w-1.5 h-1.5 rounded-full bg-secondary animate-pulse"></span>
+                                            Activo
+                                          </span>
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {!canDownload && !canPrint && (
+                                    <span
+                                      title="Descarga e impresión prohibidas — Solo lectura en la web"
+                                      className="material-symbols-outlined text-outline text-[15px]"
+                                    >
+                                      lock
+                                    </span>
+                                  )}
+                                  {canView && (
+                                    <span className="material-symbols-outlined text-primary text-[17px] shrink-0">
+                                      {isCurrent ? "visibility" : "play_circle"}
+                                    </span>
                                   )}
                                 </div>
                               </div>
-                            </div>
 
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {canDownload && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => downloadCourseFile(e, archivo, selectedCourse)}
-                                  title="Descargar archivo"
-                                  className="px-2.5 py-1 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold flex items-center gap-1 transition-colors"
-                                >
-                                  <span className="material-symbols-outlined text-[14px]">download</span>
-                                  <span>Descargar</span>
-                                </button>
-                              )}
-                              {canPrint && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => handlePrintCourseFile(e, archivo)}
-                                  title="Imprimir archivo"
-                                  className="px-2.5 py-1 rounded-xl bg-sky-500/20 hover:bg-sky-500/35 text-sky-300 border border-sky-500/30 text-[10px] font-bold flex items-center gap-1 transition-colors"
-                                >
-                                  <span className="material-symbols-outlined text-[14px]">print</span>
-                                  <span>Imprimir</span>
-                                </button>
-                              )}
-                              {!canDownload && !canPrint && (
-                                <span
-                                  title="Descarga e impresión prohibidas — Solo lectura en la web"
-                                  className="material-symbols-outlined text-outline text-[16px]"
-                                >
-                                  lock
-                                </span>
-                              )}
-                              {canView && (
-                                <span className="material-symbols-outlined text-primary text-[18px] shrink-0">
-                                  {isCurrent ? "visibility" : "play_circle"}
-                                </span>
+                              {(canDownload || canPrint) && (
+                                <div className="flex items-center gap-1.5 flex-wrap pl-10">
+                                  {canDownload && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => downloadCourseFile(e, archivo, selectedCourse)}
+                                      title="Descargar archivo"
+                                      className="px-2.5 py-1 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold flex items-center gap-1 transition-colors"
+                                    >
+                                      <span className="material-symbols-outlined text-[14px]">download</span>
+                                      <span>Descargar</span>
+                                    </button>
+                                  )}
+                                  {canPrint && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => handlePrintCourseFile(e, archivo)}
+                                      title="Imprimir archivo"
+                                      className="px-2.5 py-1 rounded-xl bg-sky-500/20 hover:bg-sky-500/35 text-sky-300 border border-sky-500/30 text-[10px] font-bold flex items-center gap-1 transition-colors"
+                                    >
+                                      <span className="material-symbols-outlined text-[14px]">print</span>
+                                      <span>Imprimir</span>
+                                    </button>
+                                  )}
+                                </div>
                               )}
                             </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })
+                      )}
                     </div>
                   </div>
 
                   {/* Tutor IA Card */}
-                  <div className="bg-gradient-to-br from-primary-container to-secondary-container rounded-3xl p-6 text-white shadow-xl flex flex-col gap-4 border border-white/10">
+                  <div className="bg-gradient-to-br from-primary-container to-secondary-container rounded-3xl p-5 text-white shadow-xl flex flex-col gap-3.5 border border-white/10">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-surface-container-lowest/40 backdrop-blur-sm text-[10px] font-bold uppercase tracking-wider">
                         <span className="w-2 h-2 rounded-full bg-tertiary animate-pulse"></span>
                         <span>En Línea 24/7</span>
                       </div>
-                      <span className="material-symbols-outlined text-[24px]">smart_toy</span>
+                      <span className="material-symbols-outlined text-[22px]">smart_toy</span>
                     </div>
                     <div>
-                      <span className="text-lg font-bold block leading-tight">💬 Conversar con Tutor IA</span>
+                      <span className="text-base font-bold block leading-tight">💬 Conversar con Tutor IA</span>
                       <p className="text-xs text-white/85 mt-1.5 leading-relaxed">
                         Practica las preguntas de &ldquo;{selectedCourse?.nombre || "este material"}&rdquo; ({activeScenariosList.length}{" "}
                         {activeScenariosList.length === 1 ? "escenario" : "escenarios"}) con corrección y voz humana en vivo.
@@ -2091,7 +2111,7 @@ export default function MisCursos({
                     <button
                       type="button"
                       onClick={handleOpenAiModal}
-                      className="w-full py-3 px-4 rounded-full bg-surface-container-lowest text-primary text-xs font-bold hover:bg-surface-container transition-colors shadow-md flex items-center justify-center gap-2 text-center active:scale-95"
+                      className="w-full py-2.5 px-4 rounded-full bg-surface-container-lowest text-primary text-xs font-bold hover:bg-surface-container transition-colors shadow-md flex items-center justify-center gap-2 text-center active:scale-95"
                     >
                       <span>Iniciar Práctica del Material</span>
                       <span className="material-symbols-outlined text-[16px]">forum</span>
@@ -2100,10 +2120,9 @@ export default function MisCursos({
                 </aside>
 
                 {/* ======================================================== */}
-                {/* RIGHT PANEL: 15 SPEAKING SCENARIOS INTERACTIVE FORMAT    */}
-                {/* (Exact structure of the HTML with the site's dark theme) */}
+                {/* CENTER / MAIN PANEL: 15 SPEAKING SCENARIOS OR VIEWER     */}
                 {/* ======================================================== */}
-                <section className="lg:col-span-8 flex flex-col gap-4 order-1 lg:order-2">
+                <section className="flex flex-col gap-4 order-1 lg:order-2 min-w-0">
                   {viewFormat === "embed" && selectedFile && isVideoFile(selectedFile) ? (
                     (() => {
                       const { allowView: canView, allowDownload: canDownload } = getFilePermissions(
@@ -2447,7 +2466,10 @@ export default function MisCursos({
                        );
                      })()
                    ) : (
-                    <div className="w-full max-w-[680px] mx-auto flex flex-col gap-3 pb-8">
+                    <div
+                      data-testid="interactive-exercises-container"
+                      className="w-full flex flex-col gap-4 pb-8"
+                    >
                       {/* ── 1. HERO ── */}
                       <div className="relative bg-surface-container rounded-3xl px-6 py-7 text-center overflow-hidden border border-white/10 shadow-xl">
                         <div className="
@@ -2519,7 +2541,17 @@ export default function MisCursos({
                         </div>
 
                         {pickerOpen && (
-                          <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 p-4">
+                          <div
+                            className={`grid gap-2.5 p-4 ${
+                              activeScenariosList.length <= 4
+                                ? "grid-cols-2 sm:grid-cols-4"
+                                : activeScenariosList.length <= 8
+                                ? "grid-cols-2 sm:grid-cols-4 xl:grid-cols-8"
+                                : activeScenariosList.length <= 10
+                                ? "grid-cols-2 sm:grid-cols-5"
+                                : "grid-cols-3 sm:grid-cols-5"
+                            }`}
+                          >
                             {activeScenariosList.map((s, i) => {
                               const isActive = i === currentSc;
                               const isScCompleted =
@@ -2560,7 +2592,7 @@ export default function MisCursos({
                           <span className="text-[10px] tracking-[2px] uppercase text-secondary font-extrabold block mb-2.5">
                             Useful phrases · Frases útiles
                           </span>
-                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
                             {PHRASES.map((ph, i) => {
                               const isSel = selectedPhraseIdx === i;
                               return (
@@ -3036,7 +3068,7 @@ export default function MisCursos({
 
             {/* Bottom Footer */}
             <footer className="w-full bg-surface-container-lowest py-4 border-t border-white/5 shadow-inner mt-auto">
-              <div className="max-w-7xl mx-auto px-6 lg:px-12 flex flex-col md:flex-row items-center justify-between gap-2 text-center md:text-left text-xs text-outline">
+              <div className="w-full max-w-[1800px] mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row items-center justify-between gap-2 text-center md:text-left text-xs text-outline">
                 <div className="flex items-center gap-2">
                   <span className="uppercase tracking-wider font-semibold">EnglishBloom EdTech Academy</span>
                   <span>•</span>

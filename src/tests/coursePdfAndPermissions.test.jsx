@@ -344,4 +344,113 @@ describe("MisCursos PDF viewer and per-file download permissions", () => {
       getSafeWebPreviewUrl({ name: "notes.odt", url: "https://ik.imagekit.io/demo/notes.odt" }, "https://api.bloom.test")
     ).toBeNull();
   });
+
+  it("expands interactive exercises to fill available space alongside a compact left sidebar and accurate file count", async () => {
+    const scenariosOnlyCourse = {
+      id: 88,
+      nombre: "15 escenarios de conversación",
+      descripcion: "Práctica oral guiada",
+      archivos: []
+    };
+
+    axios.get.mockImplementation((url) => {
+      if (url.includes("/api/admin/student-access/status/")) {
+        return Promise.resolve({ data: { hasAccess: true } });
+      }
+      if (url.includes("/api/users/infoproducts/")) {
+        return Promise.resolve({ data: [scenariosOnlyCourse] });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    renderViewer();
+
+    await waitFor(() => {
+      expect(screen.getByText("15 escenarios de conversación")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText("15 escenarios de conversación"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("course-content-grid")).toHaveAttribute("data-view-format", "interactive");
+    });
+
+    const grid = screen.getByTestId("course-content-grid");
+    expect(grid.className).toContain("xl:grid-cols-[280px_minmax(0,1fr)]");
+    expect(grid.className).not.toContain("_250px");
+    const exercisesContainer = screen.getByTestId("interactive-exercises-container");
+    expect(exercisesContainer.className).toContain("w-full");
+    expect(exercisesContainer.className).not.toContain("max-w-4xl");
+    expect(exercisesContainer.className).not.toContain("max-w-[680px]");
+    expect(screen.getByText("0 Materiales")).toBeInTheDocument();
+    expect(screen.getByText("Este curso no tiene archivos adjuntos.")).toBeInTheDocument();
+  });
+
+  it("unmounts cleanly when exiting a course even if PDFDocumentProxy has no destroy() method", async () => {
+    const pdfjsLib = await import("pdfjs-dist");
+    const cleanupSpy = vi.fn();
+    const taskDestroySpy = vi.fn().mockResolvedValue(undefined);
+
+    // Simulates pdfjs-dist v6 PDFDocumentProxy (has cleanup(), no destroy())
+    const docWithoutDestroy = {
+      numPages: 1,
+      cleanup: cleanupSpy,
+      getPage: vi.fn(async () => ({
+        getViewport: mockPageViewport,
+        render: mockRenderTask
+      }))
+    };
+
+    pdfjsLib.getDocument.mockImplementationOnce(() => ({
+      promise: Promise.resolve(docWithoutDestroy),
+      destroy: taskDestroySpy
+    }));
+
+    const pdfCourse = {
+      id: 91,
+      nombre: "Curso PDF Exit Test",
+      descripcion: "Test exit",
+      archivos: [
+        {
+          name: "Test.pdf",
+          fileType: "application/pdf",
+          size: "1.00 MB",
+          url: "https://ik.imagekit.io/demo/test.pdf",
+          allowView: true,
+          allowDownload: false
+        }
+      ]
+    };
+
+    axios.get.mockImplementation((url) => {
+      if (url.includes("/api/admin/student-access/status/")) {
+        return Promise.resolve({ data: { hasAccess: true } });
+      }
+      if (url.includes("/api/users/infoproducts/")) {
+        return Promise.resolve({ data: [pdfCourse] });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    renderViewer();
+
+    await waitFor(() => {
+      expect(screen.getByText("Curso PDF Exit Test")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText("Curso PDF Exit Test"));
+
+    await waitFor(() => {
+      expect(screen.getByText("1 página")).toBeInTheDocument();
+    });
+
+    // Clicking "Volver a Mis Cursos" unmounts CoursePdfViewer and must not throw
+    fireEvent.click(screen.getByRole("button", { name: /Volver a Mis Cursos/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Curso PDF Exit Test")).toBeInTheDocument();
+    });
+    expect(cleanupSpy).toHaveBeenCalledTimes(1);
+    expect(taskDestroySpy).toHaveBeenCalledTimes(1);
+  });
 });

@@ -1,6 +1,22 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { stripAttachmentParams } from "../utils/mapPrintPolicy";
 
+const safeDestroyResource = (resource) => {
+  if (!resource) return;
+  try {
+    if (typeof resource.destroy === "function") {
+      Promise.resolve(resource.destroy()).catch(() => {});
+      return;
+    }
+    if (typeof resource.cleanup === "function") {
+      Promise.resolve(resource.cleanup()).catch(() => {});
+    }
+    if (typeof resource.loadingTask?.destroy === "function") {
+      Promise.resolve(resource.loadingTask.destroy()).catch(() => {});
+    }
+  } catch (_) {}
+};
+
 /**
  * Renderiza una página individual de un documento PDF con dimensiones exactas
  * (sin recorte ni aplastamiento por flexbox) y soporte HiDPI.
@@ -56,7 +72,7 @@ function PdfPageCanvas({
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const renderViewport = page.getViewport({ scale: cssScale * dpr });
 
-        if (renderTaskRef.current) {
+        if (renderTaskRef.current && typeof renderTaskRef.current.cancel === "function") {
           try {
             renderTaskRef.current.cancel();
           } catch (_) {}
@@ -91,7 +107,7 @@ function PdfPageCanvas({
 
     return () => {
       cancelled = true;
-      if (renderTaskRef.current) {
+      if (renderTaskRef.current && typeof renderTaskRef.current.cancel === "function") {
         try {
           renderTaskRef.current.cancel();
         } catch (_) {}
@@ -243,10 +259,8 @@ export default function CoursePdfViewer({
           loadedDoc = await loadingTask.promise;
         } catch (directErr) {
           if (cancelled) return;
-          if (loadingTask) {
-            loadingTask.destroy().catch(() => {});
-            loadingTask = null;
-          }
+          safeDestroyResource(loadingTask);
+          loadingTask = null;
           if (!proxyUrl) throw directErr;
 
           loadingTask = pdfjsLib.getDocument({
@@ -257,7 +271,8 @@ export default function CoursePdfViewer({
         }
 
         if (cancelled) {
-          loadedDoc.destroy().catch(() => {});
+          safeDestroyResource(loadedDoc);
+          safeDestroyResource(loadingTask);
           return;
         }
 
@@ -276,12 +291,8 @@ export default function CoursePdfViewer({
 
     return () => {
       cancelled = true;
-      if (loadingTask) {
-        loadingTask.destroy().catch(() => {});
-      }
-      if (loadedDoc) {
-        loadedDoc.destroy().catch(() => {});
-      }
+      safeDestroyResource(loadedDoc);
+      safeDestroyResource(loadingTask);
     };
   }, [url, apiUrl, courseId]);
 
