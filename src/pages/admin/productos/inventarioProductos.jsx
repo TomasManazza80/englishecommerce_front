@@ -29,7 +29,8 @@ import {
   FiDownload,
   FiLock,
   FiLayers,
-  FiSliders
+  FiSliders,
+  FiGrid
 } from "react-icons/fi";
 import Swal from "sweetalert2";
 import ProductInfoModal from "../ProductInfoModal";
@@ -37,22 +38,35 @@ import PhotoshopColorPicker from "../../../components/admin/PhotoshopColorPicker
 import CategoryManager from "../../../components/admin/CategoryManager";
 import HomeCategoryManagerModal from "../../../components/admin/HomeCategoryManagerModal";
 import CoverImageCropModal from "../../../components/admin/CoverImageCropModal";
+import PackAccessDurationField from "../../../components/admin/PackAccessDurationField";
+import {
+  ACCESS_DURATION_PRESETS,
+  formatAccessDurationLabel,
+  normalizeAccessDurationValue
+} from "../../../utils/accessDurationUtils";
 import FilePermissionSwitches, {
   FilePermissionsSummaryBar
 } from "../../../components/admin/FilePermissionSwitches";
 import MisCursos from "../../MisCursos/MisCursos";
 import {
   buildUpdatedFilePermissions,
-  withDefaultFilePermissions,
   getFilePermissionBadgeMeta,
-  getSafeWebPreviewUrl
+  getSafeWebPreviewUrl,
+  hasHqPdfPreview
 } from "../../../utils/mapPrintPolicy";
-import { isFileDownloadAllowed } from "../../../utils/courseFileUtils";
+import {
+  isFileDownloadAllowed,
+  isPowerPointFile,
+  convertPowerPointToHqPreview,
+  uploadAndPrepareCourseFile
+} from "../../../utils/courseFileUtils";
 import {
   DEFAULT_HOME_CATEGORIES,
   resolveCourseHomeCategorySlug,
   findHomeCategoryByCourse
 } from "../../../utils/homeCategoryUtils";
+import { ENGLISH_LEVELS, formatCourseLevelShort } from "../../../utils/englishLevels";
+import { isTeacherPackAudience } from "../../../utils/courseQuestions";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -82,18 +96,6 @@ const MATERIAL_TYPES = [
     pillClass: "bg-[#F3F2EE] text-neutral-700 border-[#ECECE6]",
     activeCard: "border-neutral-900 bg-[#FAF9F6] ring-2 ring-neutral-900/10"
   }
-];
-
-const ENGLISH_LEVELS = [
-  { code: "A1", label: "A1 · Principiante (Beginner)", short: "A1 · Principiante" },
-  { code: "A2", label: "A2 · Elemental (Elementary)", short: "A2 · Elemental" },
-  { code: "A1 / A2", label: "A1 / A2 · Básico Inicial", short: "A1 / A2 · Básico" },
-  { code: "B1", label: "B1 · Intermedio (Intermediate)", short: "B1 · Intermedio" },
-  { code: "B2", label: "B2 · Intermedio Alto (Upper-Intermediate)", short: "B2 · Intermedio Alto" },
-  { code: "B1 / B2", label: "B1 / B2 · Intermedio a Intermedio Alto", short: "B1 / B2 · Intermedio" },
-  { code: "C1", label: "C1 · Avanzado (Advanced)", short: "C1 · Avanzado" },
-  { code: "C2", label: "C2 · Dominio / Bilingüe (Proficiency)", short: "C2 · Dominio" },
-  { code: "Todos los niveles", label: "Todos los niveles (A1 – C2)", short: "Todos los niveles" }
 ];
 
 // ── ESCENARIOS BASE POR DEFECTO (FORMATO HTML) ──
@@ -610,7 +612,7 @@ const CourseInteractivePreviewModal = ({ isOpen, onClose, productData }) => {
                 </p>
 
                 {/* KPI / Social Proof Row */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-surface-container-low p-4 rounded-2xl border border-white/5">
+                <div className="grid grid-cols-2 gap-3 bg-surface-container-low p-4 rounded-2xl border border-white/5">
                   <div className="flex flex-col">
                     <div className="flex items-center gap-1 text-tertiary">
                       <span className="material-symbols-outlined text-[18px]" style={{ fontVariationSettings: "'FILL' 1" }}>
@@ -622,13 +624,9 @@ const CourseInteractivePreviewModal = ({ isOpen, onClose, productData }) => {
                   </div>
                   <div className="flex flex-col">
                     <span className="text-lg font-bold text-on-surface truncate">
-                      {productData?.subcategoria?.split("·")[0]?.trim() || "B1 → C1"}
+                      {formatCourseLevelShort(productData?.subcategoria) || "B1 → C1"}
                     </span>
                     <span className="text-xs text-on-surface-variant">Rango de Nivel</span>
-                  </div>
-                  <div className="flex flex-col">
-                    <span className="text-xl font-bold text-on-surface">12 Sem.</span>
-                    <span className="text-xs text-on-surface-variant">Acceso vitalicio</span>
                   </div>
                 </div>
 
@@ -966,6 +964,8 @@ const FormularioEditarModal = ({
     imagenes: Array.isArray(producto.imagenes) ? producto.imagenes : [],
     archivosInfoproducto: initialFiles,
     speakingActivities: initialScenarios,
+    accessDurationValue: normalizeAccessDurationValue(producto.accessDurationValue),
+    accessDurationUnit: producto.accessDurationUnit || "days",
     esInfoproducto: true
   });
 
@@ -984,6 +984,7 @@ const FormularioEditarModal = ({
 
   // Inputs auxiliares Paso 2 (Archivos PPT, PDF, Word)
   const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [upgradingFileIdx, setUpgradingFileIdx] = useState(null);
 
   // Inputs auxiliares Paso 3 (Editor de Escenarios y Preguntas IA)
   const [activeScenarioIdx, setActiveScenarioIdx] = useState(0);
@@ -1103,31 +1104,15 @@ const FormularioEditarModal = ({
     setUploadingFiles(true);
     try {
       const uploadedItems = await Promise.all(
-        files.map(async (file) => {
-          const meta = detectFileMetadata(file.name, file.type);
-          const url = await uploadFileToCloud(file, "/products/materials");
-          const sizeMB = (file.size / (1024 * 1024)).toFixed(2) + " MB";
-
-          let pdfBase64 = null;
-          if (meta.badge === "PDF") {
-            pdfBase64 = await new Promise((resolve) => {
-              const r = new FileReader();
-              r.onload = () => resolve(r.result.split(",")[1]);
-              r.onerror = () => resolve(null);
-              r.readAsDataURL(file);
-            });
-          }
-
-          return withDefaultFilePermissions({
-            name: file.name,
-            nombre: file.name,
-            url,
-            fileType: meta.fileType,
-            badge: meta.badge,
-            size: sizeMB,
-            _pdfBase64: pdfBase64
-          }, editado);
-        })
+        files.map((file) =>
+          uploadAndPrepareCourseFile(file, {
+            apiUrl: API_URL,
+            uploadFileToCloud,
+            detectFileMetadata,
+            course: editado,
+            includeNombre: true
+          })
+        )
       );
 
       setEditado((prev) => ({
@@ -1160,6 +1145,56 @@ const FormularioEditarModal = ({
       ...prev,
       archivosInfoproducto: (prev.archivosInfoproducto || []).filter((_, i) => i !== idxToRemove)
     }));
+  };
+
+  const handleUpgradePowerPointToHq = async (fileItem, idx) => {
+    if (!fileItem?.url || upgradingFileIdx !== null) return;
+    setUpgradingFileIdx(idx);
+    try {
+      const result = await convertPowerPointToHqPreview(fileItem, API_URL);
+      if (result?.previewPdfUrl || (Array.isArray(result?.slideMedia) && result.slideMedia.length > 0)) {
+        setEditado((prev) => ({
+          ...prev,
+          archivosInfoproducto: (prev.archivosInfoproducto || []).map((item, i) =>
+            i === idx
+              ? {
+                  ...item,
+                  ...(result.previewPdfUrl
+                    ? {
+                        previewPdfUrl: result.previewPdfUrl,
+                        previewEngine: result.engine || "hq-pdf"
+                      }
+                    : {}),
+                  ...(Array.isArray(result.slideMedia)
+                    ? {
+                        slideMedia: result.slideMedia,
+                        slideCount: result.slideCount || item.slideCount
+                      }
+                    : {})
+                }
+              : item
+          )
+        }));
+        Swal.fire({
+          title: "¡PowerPoint optimizado!",
+          text: result.slideMedia?.length
+            ? `Se guardó en alta calidad con ${result.slideMedia.length} audio(s)/video(s) integrados.`
+            : "El PowerPoint se almacenó en alta calidad para los alumnos.",
+          icon: "success",
+          timer: 2000,
+          showConfirmButton: false
+        });
+      } else {
+        Swal.fire({
+          title: "No se pudo convertir automáticamente",
+          text: "Verifica que el servidor tenga el motor de conversión activo.",
+          icon: "info",
+          confirmButtonColor: "#19191B"
+        });
+      }
+    } finally {
+      setUpgradingFileIdx(null);
+    }
   };
 
   // ── MANEJADORES SECCIÓN 3: ESCENARIOS Y PREGUNTAS IA (FORMATO HTML) ──
@@ -1455,7 +1490,9 @@ const FormularioEditarModal = ({
         precioInfoproducto: priceNum,
         precioVenta: priceNum,
         archivosInfoproducto: cleanFiles,
-        speakingActivities: editado.speakingActivities || [],
+        speakingActivities: isTeacherPackAudience(editado.audience)
+          ? editado.speakingActivities || []
+          : [],
         esInfoproducto: true,
         fechaActualizacionPrecio: new Date().toISOString().split("T")[0],
         variantes: [
@@ -1537,8 +1574,12 @@ const FormularioEditarModal = ({
           </div>
         </div>
 
-        {/* ── NAVEGACIÓN DIRECTA EN 3 SECCIONES INTUITIVAS ── */}
-        <div className="bg-white border-b border-[#ECECE6] px-6 py-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 shrink-0">
+        {/* ── NAVEGACIÓN DIRECTA EN SECCIONES INTUITIVAS ── */}
+        <div
+          className={`bg-white border-b border-[#ECECE6] px-6 py-3 grid grid-cols-1 ${
+            isTeacherPackAudience(editado.audience) ? "sm:grid-cols-3" : "sm:grid-cols-2"
+          } gap-2.5 shrink-0`}
+        >
           {[
             {
               num: 1,
@@ -1550,11 +1591,15 @@ const FormularioEditarModal = ({
               title: `2. Archivos (${editado.archivosInfoproducto?.length || 0})`,
               sub: "PowerPoint (.pptx), PDF (.pdf) y Word (.docx)"
             },
-            {
-              num: 3,
-              title: `3. Escenarios y Preguntas IA (${scenarios.length})`,
-              sub: "Modificar preguntas, hints, vocabulario o generar con PDF"
-            }
+            ...(isTeacherPackAudience(editado.audience)
+              ? [
+                  {
+                    num: 3,
+                    title: `3. Escenarios y Preguntas IA (${scenarios.length})`,
+                    sub: "Modificar preguntas, hints, vocabulario o generar con PDF"
+                  }
+                ]
+              : [])
           ].map((item) => {
             const active = step === item.num;
             return (
@@ -1770,6 +1815,20 @@ const FormularioEditarModal = ({
                         className="w-full h-10 px-3 py-1.5 text-xs rounded-xl border border-[#E2E2DC] bg-white text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-1 focus:ring-neutral-400 focus:border-neutral-400 transition-colors"
                       />
                     </div>
+
+                    {/* Tiempo límite de acceso al pack */}
+                    <PackAccessDurationField
+                      variant="light"
+                      durationValue={editado.accessDurationValue}
+                      durationUnit={editado.accessDurationUnit}
+                      onChange={(val, unit) =>
+                        setEditado((prev) => ({
+                          ...prev,
+                          accessDurationValue: val,
+                          accessDurationUnit: unit
+                        }))
+                      }
+                    />
 
                     {/* Beneficios / Lo que incluye el curso (editable línea por línea) */}
                     <div>
@@ -2049,6 +2108,16 @@ const FormularioEditarModal = ({
                                     >
                                       {permBadge.label}
                                     </span>
+                                    {hasHqPdfPreview(fileItem) && (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded-lg border text-[11px] font-medium bg-violet-50 text-violet-700 border-violet-200">
+                                        Vista HD lista
+                                      </span>
+                                    )}
+                                    {Array.isArray(fileItem.slideMedia) && fileItem.slideMedia.length > 0 && (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded-lg border text-[11px] font-medium bg-sky-50 text-sky-700 border-sky-200">
+                                        {fileItem.slideMedia.length} audio/video
+                                      </span>
+                                    )}
                                     {fileItem.size && (
                                       <span className="text-[11px] text-neutral-500">
                                         {fileItem.size}
@@ -2069,6 +2138,28 @@ const FormularioEditarModal = ({
                               </div>
 
                               <div className="flex items-center gap-1.5 shrink-0">
+                                {isPowerPointFile(fileItem) && (!hasHqPdfPreview(fileItem) || !Array.isArray(fileItem.slideMedia)) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUpgradePowerPointToHq(fileItem, idx)}
+                                    disabled={upgradingFileIdx !== null}
+                                    className="h-8 px-2.5 text-[11px] font-medium rounded-xl inline-flex items-center justify-center gap-1 bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white transition-colors whitespace-nowrap"
+                                    title="Generar vista HD y extraer audios/videos incrustados"
+                                  >
+                                    {upgradingFileIdx === idx ? (
+                                      <FiRefreshCcw className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <FiLayers className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>
+                                      {upgradingFileIdx === idx
+                                        ? "Optimizando..."
+                                        : hasHqPdfPreview(fileItem)
+                                        ? "Extraer Audio/Video"
+                                        : "Optimizar HD"}
+                                    </span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => handleRemoveCourseFile(idx)}
@@ -2665,12 +2756,14 @@ const FormularioEditarModal = ({
 // ══════════════════════════════════════════════════════════════════════════════
 // COMPONENTE PRINCIPAL: INVENTARIO Y GESTIÓN DE CURSOS CARGADOS
 // ══════════════════════════════════════════════════════════════════════════════
-const InventarioProductos = () => {
+const InventarioProductos = ({ onOpenHomeGrid }) => {
   const [productos, setProductos] = useState([]);
   const [categorias, setCategorias] = useState([]);
   const [homeCategories, setHomeCategories] = useState(DEFAULT_HOME_CATEGORIES);
   const [showHomeCatModal, setShowHomeCatModal] = useState(false);
   const [updatingAudienceId, setUpdatingAudienceId] = useState(null);
+  const [updatingLevelId, setUpdatingLevelId] = useState(null);
+  const [updatingDurationId, setUpdatingDurationId] = useState(null);
   const [busqueda, setBusqueda] = useState("");
   const [audienceFilter, setAudienceFilter] = useState("todos");
   const [categoryFilter, setCategoryFilter] = useState("todas");
@@ -2822,12 +2915,22 @@ const InventarioProductos = () => {
   const handleQuickAssignHomeCategory = async (producto, nextSlug) => {
     if (!nextSlug || producto.audience === nextSlug) return;
     setUpdatingAudienceId(producto.id);
+    const isNextTeacher = isTeacherPackAudience(nextSlug);
     try {
       await axios.put(`${API_URL}/products/${producto.id}`, {
-        audience: nextSlug
+        audience: nextSlug,
+        ...(!isNextTeacher ? { speakingActivities: [] } : {})
       });
       setProductos((prev) =>
-        prev.map((p) => (p.id === producto.id ? { ...p, audience: nextSlug } : p))
+        prev.map((p) =>
+          p.id === producto.id
+            ? {
+                ...p,
+                audience: nextSlug,
+                ...(!isNextTeacher ? { speakingActivities: [] } : {})
+              }
+            : p
+        )
       );
       const targetCat = homeCategories.find((c) => c.slug === nextSlug);
       Swal.fire({
@@ -2847,6 +2950,79 @@ const InventarioProductos = () => {
       });
     } finally {
       setUpdatingAudienceId(null);
+    }
+  };
+
+  const handleQuickUpdateLevel = async (producto, nextLevel) => {
+    if (!nextLevel || producto.subcategoria === nextLevel) return;
+    setUpdatingLevelId(producto.id);
+    try {
+      await axios.put(`${API_URL}/products/${producto.id}`, {
+        subcategoria: nextLevel
+      });
+      setProductos((prev) =>
+        prev.map((p) => (p.id === producto.id ? { ...p, subcategoria: nextLevel } : p))
+      );
+      Swal.fire({
+        toast: true,
+        position: "top-end",
+        icon: "success",
+        title: `Nivel actualizado a "${formatCourseLevelShort(nextLevel)}"`,
+        showConfirmButton: false,
+        timer: 2000
+      });
+    } catch (err) {
+      Swal.fire({
+        title: "Error",
+        text: err.response?.data?.message || "No se pudo actualizar el nivel del curso.",
+        icon: "error",
+        confirmButtonColor: "#19191B"
+      });
+    } finally {
+      setUpdatingLevelId(null);
+    }
+  };
+
+  const handleQuickUpdateDuration = async (producto, encodedValue) => {
+    let nextValue = null;
+    let nextUnit = "days";
+    if (encodedValue && encodedValue !== "unlimited") {
+      const [valStr, unitStr] = encodedValue.split(":");
+      nextValue = normalizeAccessDurationValue(valStr);
+      nextUnit = unitStr || "days";
+    }
+    setUpdatingDurationId(producto.id);
+    try {
+      await axios.put(`${API_URL}/products/${producto.id}`, {
+        accessDurationValue: nextValue,
+        accessDurationUnit: nextUnit
+      });
+      setProductos((prev) =>
+        prev.map((p) =>
+          p.id === producto.id
+            ? { ...p, accessDurationValue: nextValue, accessDurationUnit: nextUnit }
+            : p
+        )
+      );
+      Swal.fire({
+        toast: true,
+        position: "top-end",
+        icon: "success",
+        title: nextValue
+          ? `Límite de acceso: ${formatAccessDurationLabel(nextValue, nextUnit)}`
+          : "Acceso configurado sin límite de tiempo",
+        showConfirmButton: false,
+        timer: 2000
+      });
+    } catch (err) {
+      Swal.fire({
+        title: "Error",
+        text: err.response?.data?.message || "No se pudo actualizar el tiempo límite del curso.",
+        icon: "error",
+        confirmButtonColor: "#19191B"
+      });
+    } finally {
+      setUpdatingDurationId(null);
     }
   };
 
@@ -3226,14 +3402,26 @@ const InventarioProductos = () => {
               Modifica datos generales, asigna cursos a secciones del Inicio o edita directamente las preguntas interactivas.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowHomeCatModal(true)}
-            className="h-10 px-4 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-[#19191B] hover:bg-neutral-800 text-white transition-colors self-start sm:self-auto shrink-0"
-          >
-            <FiLayers className="w-4 h-4" />
-            <span>Crear / Gestionar Categorías del Inicio</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+            {onOpenHomeGrid && (
+              <button
+                type="button"
+                onClick={onOpenHomeGrid}
+                className="h-10 px-4 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white hover:bg-[#F3F2EE] text-neutral-800 border border-[#DEDEDA] transition-colors"
+              >
+                <FiGrid className="w-4 h-4" />
+                <span>Reorganizar Grilla del Inicio</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowHomeCatModal(true)}
+              className="h-10 px-4 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-[#19191B] hover:bg-neutral-800 text-white transition-colors"
+            >
+              <FiLayers className="w-4 h-4" />
+              <span>Crear / Gestionar Categorías del Inicio</span>
+            </button>
+          </div>
         </div>
 
         {/* ── BARRA DE HERRAMIENTAS (FILTROS Y BÚSQUEDA) ── */}
@@ -3413,6 +3601,11 @@ const InventarioProductos = () => {
                             Nivel: {producto.subcategoria}
                           </span>
                         )}
+                        {normalizeAccessDurationValue(producto.accessDurationValue) ? (
+                          <span className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-xl whitespace-nowrap">
+                            ⏱ Límite: {formatAccessDurationLabel(producto.accessDurationValue, producto.accessDurationUnit)}
+                          </span>
+                        ) : null}
                       </div>
 
                       <h3 className="text-base font-semibold text-neutral-900 truncate">
@@ -3421,20 +3614,24 @@ const InventarioProductos = () => {
 
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-neutral-700">
                         <span className="text-neutral-900 font-semibold whitespace-nowrap">
-                          ${Number(precioPublico).toLocaleString("es-AR")}
+                          ${Number(precioPublico).toLocaleString("es-AR")} ARS
                         </span>
                         <span className="text-neutral-300 hidden sm:inline">•</span>
                         <span className="inline-flex items-center gap-1.5 text-neutral-600 whitespace-nowrap">
                           <FiFileText className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
                           {filesCount} archivo(s) (PPT / PDF / Word)
                         </span>
-                        <span className="text-neutral-300 hidden sm:inline">•</span>
-                        <span className="inline-flex items-center gap-1.5 text-neutral-700 font-medium whitespace-nowrap">
-                          <FiMic className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-                          {scenariosList.length > 0
-                            ? `${scenariosList.length} escenarios · ${questionsCount} preguntas IA`
-                            : "15 escenarios base"}
-                        </span>
+                        {isTeacherPackAudience(currentHomeSlug) && (
+                          <>
+                            <span className="text-neutral-300 hidden sm:inline">•</span>
+                            <span className="inline-flex items-center gap-1.5 text-neutral-700 font-medium whitespace-nowrap">
+                              <FiMic className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+                              {scenariosList.length > 0
+                                ? `${scenariosList.length} escenarios · ${questionsCount} preguntas IA`
+                                : "Sin escenarios creados"}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -3480,6 +3677,72 @@ const InventarioProductos = () => {
                         ))}
                       </select>
                     </div>
+                    <div className="inline-flex items-center gap-1.5 bg-[#FAF9F6] border border-[#E2E2DC] rounded-xl px-2.5 h-9">
+                      <span className="text-[11px] font-medium text-neutral-500 whitespace-nowrap">
+                        Nivel:
+                      </span>
+                      <select
+                        aria-label={`Nivel de inglés para ${producto.nombre}`}
+                        value={producto.subcategoria || ""}
+                        disabled={updatingLevelId === producto.id}
+                        onChange={(e) => handleQuickUpdateLevel(producto, e.target.value)}
+                        className="text-xs font-medium text-neutral-800 bg-transparent focus:outline-none cursor-pointer disabled:opacity-50 max-w-[175px]"
+                        title="Modificar nivel de inglés requerido para este curso"
+                      >
+                        {!producto.subcategoria && (
+                          <option value="">Sin definir...</option>
+                        )}
+                        {producto.subcategoria &&
+                          !ENGLISH_LEVELS.some((l) => l.label === producto.subcategoria) && (
+                            <option value={producto.subcategoria}>{producto.subcategoria}</option>
+                          )}
+                        {ENGLISH_LEVELS.map((lvl) => (
+                          <option key={lvl.code} value={lvl.label}>
+                            {lvl.short}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="inline-flex items-center gap-1.5 bg-[#FAF9F6] border border-[#E2E2DC] rounded-xl px-2.5 h-9">
+                      <span className="text-[11px] font-medium text-neutral-500 whitespace-nowrap">
+                        Límite:
+                      </span>
+                      <select
+                        aria-label={`Tiempo límite para ${producto.nombre}`}
+                        value={
+                          normalizeAccessDurationValue(producto.accessDurationValue)
+                            ? `${normalizeAccessDurationValue(producto.accessDurationValue)}:${producto.accessDurationUnit || "days"}`
+                            : "unlimited"
+                        }
+                        disabled={updatingDurationId === producto.id}
+                        onChange={(e) => handleQuickUpdateDuration(producto, e.target.value)}
+                        className="text-xs font-medium text-neutral-800 bg-transparent focus:outline-none cursor-pointer disabled:opacity-50"
+                        title="Tiempo límite de acceso desde que el admin habilita el permiso"
+                      >
+                        {ACCESS_DURATION_PRESETS.map((preset) => (
+                          <option
+                            key={preset.key}
+                            value={preset.value ? `${preset.value}:${preset.unit}` : "unlimited"}
+                          >
+                            {preset.label}
+                          </option>
+                        ))}
+                        {(() => {
+                          const curVal = normalizeAccessDurationValue(producto.accessDurationValue);
+                          const curUnit = producto.accessDurationUnit || "days";
+                          if (!curVal) return null;
+                          const isPreset = ACCESS_DURATION_PRESETS.some(
+                            (p) => p.value === curVal && p.unit === curUnit
+                          );
+                          if (isPreset) return null;
+                          return (
+                            <option value={`${curVal}:${curUnit}`}>
+                              {formatAccessDurationLabel(curVal, curUnit)}
+                            </option>
+                          );
+                        })()}
+                      </select>
+                    </div>
                     <button
                       type="button"
                       onClick={() => setPreviewProduct(producto)}
@@ -3499,34 +3762,38 @@ const InventarioProductos = () => {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={extractingPdfCourseId === producto.id}
-                      onClick={() => handleTriggerCardPdfExtract(producto)}
-                      className="h-9 px-3.5 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6] transition-colors disabled:opacity-60 whitespace-nowrap"
-                      title="Subir un PDF para extraer exactamente sus escenarios y preguntas (o generarlos con IA)"
-                    >
-                      {extractingPdfCourseId === producto.id ? (
-                        <>
-                          <FiRefreshCcw className="w-3.5 h-3.5 animate-spin" />
-                          <span>Extrayendo PDF...</span>
-                        </>
-                      ) : (
-                        <>
-                          <FiUploadCloud className="w-3.5 h-3.5" />
-                          <span>Extraer Preguntas de PDF</span>
-                        </>
-                      )}
-                    </button>
+                    {isTeacherPackAudience(currentHomeSlug) && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={extractingPdfCourseId === producto.id}
+                          onClick={() => handleTriggerCardPdfExtract(producto)}
+                          className="h-9 px-3.5 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6] transition-colors disabled:opacity-60 whitespace-nowrap"
+                          title="Subir un PDF para extraer exactamente sus escenarios y preguntas (o generarlos con IA)"
+                        >
+                          {extractingPdfCourseId === producto.id ? (
+                            <>
+                              <FiRefreshCcw className="w-3.5 h-3.5 animate-spin" />
+                              <span>Extrayendo PDF...</span>
+                            </>
+                          ) : (
+                            <>
+                              <FiUploadCloud className="w-3.5 h-3.5" />
+                              <span>Extraer Preguntas de PDF</span>
+                            </>
+                          )}
+                        </button>
 
-                    <button
-                      type="button"
-                      onClick={() => setEditModalState({ product: producto, initialTab: 3 })}
-                      className="h-9 px-3.5 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6] transition-colors whitespace-nowrap"
-                      title="Ir directo a modificar preguntas y escenarios IA"
-                    >
-                      <FiMic className="w-3.5 h-3.5" /> Editar Preguntas IA
-                    </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditModalState({ product: producto, initialTab: 3 })}
+                          className="h-9 px-3.5 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6] transition-colors whitespace-nowrap"
+                          title="Ir directo a modificar preguntas y escenarios IA"
+                        >
+                          <FiMic className="w-3.5 h-3.5" /> Editar Preguntas IA
+                        </button>
+                      </>
+                    )}
 
                     <button
                       type="button"

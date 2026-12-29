@@ -29,9 +29,9 @@ function ProductCard({ products }) {
   // Usa los productos que llegan por props o los de muestra
   const productsToShow = products || sampleProducts;
 
-  // Función para formatear el precio como en la imagen ($48.500)
+  // Función para formatear el precio en ARS ($48.500 ARS)
   const formatPrice = (price) => {
-    return `$${price.toLocaleString("es-CO", { maximumFractionDigits: 0 })}`;
+    return `$${price.toLocaleString("es-AR", { maximumFractionDigits: 0 })} ARS`;
   };
 
   return (

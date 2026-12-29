@@ -133,8 +133,23 @@ export const supportsOfficeWebViewer = (file) => {
   );
 };
 
+export const hasHqPdfPreview = (file) =>
+  Boolean(file && typeof file.previewPdfUrl === "string" && file.previewPdfUrl.trim());
+
 export const getSafeWebPreviewUrl = (file, apiUrl = "") => {
-  if (!file?.url) return null;
+  if (!file?.url && !hasHqPdfPreview(file)) return null;
+
+  if (hasHqPdfPreview(file)) {
+    const cleanPdfUrl = stripAttachmentParams(file.previewPdfUrl);
+    if (cleanPdfUrl.startsWith("blob:")) return cleanPdfUrl;
+    const base = apiUrl
+      ? `${String(apiUrl).replace(/\/$/, "")}/api/auth/imagekit/print-proxy?url=${encodeURIComponent(cleanPdfUrl)}`
+      : cleanPdfUrl;
+    return base.includes("#")
+      ? base
+      : `${base}#toolbar=0&navpanes=0&scrollbar=1&view=FitH`;
+  }
+
   const cleanUrl = stripAttachmentParams(file.url);
   if (!cleanUrl || cleanUrl.startsWith("data:")) return null;
 
@@ -178,7 +193,7 @@ export const isMapCourse = (course) => {
 
 export const supportsDirectPrintFormat = (file) => {
   if (!file || isMediaDocument(file)) return false;
-  return isPdfDocument(file) || isImageDocument(file) || !isOfficeDocument(file);
+  return isPdfDocument(file) || hasHqPdfPreview(file) || isImageDocument(file) || !isOfficeDocument(file);
 };
 
 export const canPrintFile = (file, course = null) => {

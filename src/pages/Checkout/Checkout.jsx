@@ -159,12 +159,12 @@ const Checkout = () => {
           <div className="pt-4 border-t border-white/10 space-y-2">
             <div className="flex justify-between items-center text-xs text-on-surface-variant">
               <span>Subtotal:</span>
-              <span>${(product.unit_price * product.quantity).toLocaleString('es-AR')}</span>
+              <span>${(product.unit_price * product.quantity).toLocaleString('es-AR')} ARS</span>
             </div>
             <div className="flex justify-between items-center text-lg font-bold text-white">
               <span>Total a pagar:</span>
               <span className="text-xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-bloom-300 via-bloom-100 to-white">
-                ${(product.unit_price * product.quantity).toLocaleString('es-AR')}
+                ${(product.unit_price * product.quantity).toLocaleString('es-AR')} ARS
               </span>
             </div>
           </div>

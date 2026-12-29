@@ -170,7 +170,20 @@ export function buildMaterialFallbackScenarios(course) {
   ];
 }
 
+export function isTeacherPackAudience(audience = "") {
+  const normalized = String(audience || "").trim().toLowerCase();
+  return ["docentes", "docente", "teachers", "teacher"].includes(normalized);
+}
+
 export function resolveCourseScenarios(course) {
+  // Si el curso tiene una audiencia definida que NO es para docentes, no debe exponer escenarios
+  if (course?.audience && !isTeacherPackAudience(course.audience)) {
+    return {
+      scenarios: [],
+      hasCustomQuestions: false
+    };
+  }
+
   const custom = normalizeCourseScenarios(course?.speakingActivities);
   if (custom.length > 0) {
     return {
@@ -178,8 +191,9 @@ export function resolveCourseScenarios(course) {
       hasCustomQuestions: true
     };
   }
+
   return {
-    scenarios: buildMaterialFallbackScenarios(course),
+    scenarios: [],
     hasCustomQuestions: false
   };
 }

@@ -9,6 +9,11 @@ import EditableText from "../../components/EditableText/EditableText.jsx";
 import AmbientPurpleGlows from "../../components/AmbientPurpleGlows.jsx";
 import CmsContext, { buildStableTextKey } from "../../store/CmsContext";
 import { DEFAULT_HOME_CATEGORIES } from "../../utils/homeCategoryUtils";
+import {
+  extractPrimaryCefrCode,
+  formatCourseLevelShort,
+  matchesCefrLevelFilter
+} from "../../utils/englishLevels";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -466,14 +471,10 @@ export default function Products() {
         p.image ||
         fallback.imagenes[0].url;
 
-      const subLevelStr = String(p.subcategoria || p.level || "").toLowerCase();
-      let level = (p.level || fallback.level || "b2").toLowerCase();
-      if (subLevelStr.includes("a1")) level = "a1";
-      else if (subLevelStr.includes("a2")) level = "a2";
-      else if (subLevelStr.includes("b1")) level = "b1";
-      else if (subLevelStr.includes("b2")) level = "b2";
-      else if (subLevelStr.includes("c1")) level = "c1";
-      else if (subLevelStr.includes("c2")) level = "c2";
+      const level = extractPrimaryCefrCode(
+        p.subcategoria || p.level,
+        fallback.level || "b2"
+      );
 
       const customLevelLabel = p.subcategoria || p.levelLabel || fallback.levelLabel;
       const rawAudience = (p.audience || "").toLowerCase();
@@ -552,11 +553,7 @@ export default function Products() {
 
     // CEFR Level filter
     if (selectedCefr) {
-      result = result.filter(
-        (c) =>
-          (c.level || "").toLowerCase() === selectedCefr.toLowerCase() ||
-          (c.levelLabel || "").toLowerCase().includes(selectedCefr.toLowerCase())
-      );
+      result = result.filter((c) => matchesCefrLevelFilter(c, selectedCefr));
     }
 
     // Specializations filter
@@ -722,8 +719,8 @@ export default function Products() {
     });
   };
 
-  // Format Price
-  const formatPrice = (p) => `$${Number(p || 0).toLocaleString("en-US")}`;
+  // Format Price (ARS)
+  const formatPrice = (p) => `$${Number(p || 0).toLocaleString("es-AR")}`;
 
   return (
     <div className="min-h-screen bg-background font-sans text-on-surface antialiased selection:bg-primary-container selection:text-on-primary-container relative overflow-x-hidden pt-24 sm:pt-36 pb-20 sm:pb-24">
@@ -1190,7 +1187,7 @@ export default function Products() {
                           {/* Badges Superiores Flotantes */}
                           <div className="absolute top-1.5 left-1.5 sm:top-3 sm:left-3 flex flex-wrap gap-1 z-10">
                             <span className="px-2 sm:px-2.5 py-0.5 rounded-full bg-primary-container text-on-primary-container text-[9.5px] sm:text-[10px] tracking-wide font-bold shadow-md">
-                              {course.levelLabel || "B1 → C1"}
+                              {formatCourseLevelShort(course.levelLabel || course.subcategoria) || "B1 → C1"}
                             </span>
                             <span className="hidden sm:inline px-2 py-0.5 rounded-full bg-surface/80 backdrop-blur-md text-on-surface text-[10px] font-semibold border border-white/10">
                               {course.audienceLabel || "Profesionales"}
@@ -1284,11 +1281,11 @@ export default function Products() {
                               <div>
                                 <span className="text-sm sm:text-base md:text-xl font-extrabold text-on-surface tracking-tight">
                                   {formatPrice(course.precioVenta)}{" "}
-                                  <span className="text-[10px] sm:text-[11px] font-normal text-outline">USD</span>
+                                  <span className="text-[10px] sm:text-[11px] font-normal text-outline">ARS</span>
                                 </span>
                                 {course.originalPrice && (
                                   <span className="hidden sm:inline text-xs text-outline line-through ml-1.5">
-                                    ${course.originalPrice} USD
+                                    ${Number(course.originalPrice).toLocaleString("es-AR")} ARS
                                   </span>
                                 )}
                               </div>

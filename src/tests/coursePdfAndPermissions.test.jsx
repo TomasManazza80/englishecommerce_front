@@ -6,8 +6,9 @@ import axios from "axios";
 import MisCursos from "../pages/MisCursos/MisCursos";
 import CoursePdfViewer from "../components/CoursePdfViewer";
 import authContext from "../store/store";
-import { isFileDownloadAllowed, getDefaultAllowDownload } from "../utils/courseFileUtils";
-import { getSafeWebPreviewUrl } from "../utils/mapPrintPolicy";
+import { isFileDownloadAllowed, getDefaultAllowDownload, uploadAndPrepareCourseFile } from "../utils/courseFileUtils";
+import { resolveCourseScenarios, isTeacherPackAudience } from "../utils/courseQuestions";
+import { getSafeWebPreviewUrl, hasHqPdfPreview } from "../utils/mapPrintPolicy";
 
 vi.mock("axios");
 
@@ -452,5 +453,317 @@ describe("MisCursos PDF viewer and per-file download permissions", () => {
     });
     expect(cleanupSpy).toHaveBeenCalledTimes(1);
     expect(taskDestroySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders stored PowerPoint HQ previewPdfUrl with CoursePdfViewer at >= 2x HiDPI resolution instead of Office iframe", async () => {
+    const pdfjsLib = await import("pdfjs-dist");
+    const getViewportSpy = vi.fn(mockPageViewport);
+    const localMockDoc = {
+      numPages: 3,
+      getPage: vi.fn(async () => ({
+        getViewport: getViewportSpy,
+        render: mockRenderTask
+      })),
+      destroy: vi.fn(async () => {})
+    };
+    pdfjsLib.getDocument.mockImplementation(() => ({
+      promise: Promise.resolve(localMockDoc),
+      destroy: vi.fn(async () => {})
+    }));
+
+    const originalDpr = window.devicePixelRatio;
+    const originalClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(window, "devicePixelRatio", { value: 1, configurable: true });
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { value: 800, configurable: true });
+
+    const ctxSpy = {
+      fillRect: vi.fn(),
+      clearRect: vi.fn(),
+      imageSmoothingEnabled: false,
+      imageSmoothingQuality: "low"
+    };
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => ctxSpy);
+
+    const hqPptFile = {
+      name: "Grammar_Unit_1.pptx",
+      fileType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      size: "4.20 MB",
+      url: "https://ik.imagekit.io/demo/Grammar_Unit_1.pptx",
+      previewPdfUrl: "https://ik.imagekit.io/demo/previews/Grammar_Unit_1.pdf",
+      allowView: true,
+      allowDownload: false,
+      allowPrint: false
+    };
+
+    expect(hasHqPdfPreview(hqPptFile)).toBe(true);
+    expect(getSafeWebPreviewUrl(hqPptFile, "https://api.bloom.test")).toContain(
+      "/api/auth/imagekit/print-proxy?url="
+    );
+
+    const hqPptCourse = {
+      id: 105,
+      nombre: "Curso PowerPoint HD",
+      descripcion: "Presentación HD",
+      archivos: [hqPptFile]
+    };
+
+    axios.get.mockImplementation((url) => {
+      if (url.includes("/api/admin/student-access/status/")) {
+        return Promise.resolve({ data: { hasAccess: true } });
+      }
+      if (url.includes("/api/users/infoproducts/")) {
+        return Promise.resolve({ data: [hqPptCourse] });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    try {
+      renderViewer();
+
+      await waitFor(() => {
+        expect(screen.getByText("Curso PowerPoint HD")).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByText("Curso PowerPoint HD"));
+
+      await waitFor(() => {
+        expect(screen.getByText("3 páginas")).toBeInTheDocument();
+      });
+
+      // Uses CoursePdfViewer instead of view.officeapps.live.com iframe
+      expect(screen.queryByTitle("Grammar_Unit_1.pptx")).not.toBeInTheDocument();
+      expect(screen.getByLabelText("Grammar_Unit_1.pptx")).toBeInTheDocument();
+      await waitFor(() => {
+        expect(ctxSpy.imageSmoothingQuality).toBe("high");
+      });
+      const renderScales = getViewportSpy.mock.calls.map((c) => c[0]?.scale || 0);
+      expect(Math.max(...renderScales)).toBeGreaterThanOrEqual(2);
+    } finally {
+      Object.defineProperty(window, "devicePixelRatio", { value: originalDpr, configurable: true });
+      if (originalClientWidth) {
+        Object.defineProperty(HTMLElement.prototype, "clientWidth", originalClientWidth);
+      } else {
+        delete HTMLElement.prototype.clientWidth;
+      }
+    }
+  });
+
+  it("uploads original PowerPoint and stores HQ previewPdfUrl via uploadAndPrepareCourseFile", async () => {
+    const originalFetch = global.fetch;
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          converted: true,
+          previewPdfUrl: "https://ik.imagekit.io/demo/previews/Lesson.pdf",
+          engine: "libreoffice-lossless",
+          slideCount: 1,
+          slideMedia: [
+            {
+              id: "slide-1-media-1",
+              pageNumber: 1,
+              type: "audio",
+              url: "https://ik.imagekit.io/demo/media/audio1.mp3",
+              title: "Audio i corta",
+              leftPct: 10,
+              topPct: 20,
+              widthPct: 18,
+              heightPct: 12
+            }
+          ]
+        })
+    });
+
+    try {
+      const pptFile = new File(["pptx-data"], "Lesson.pptx", {
+        type: "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+      });
+
+      const prepared = await uploadAndPrepareCourseFile(pptFile, {
+        apiUrl: "https://api.bloom.test",
+        uploadFileToCloud: vi.fn().mockResolvedValue("https://ik.imagekit.io/demo/Lesson.pptx"),
+        detectFileMetadata: () => ({
+          badge: "PPT",
+          fileType: "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        }),
+        course: { nombre: "Curso Test" },
+        includeNombre: true
+      });
+
+      expect(prepared.url).toBe("https://ik.imagekit.io/demo/Lesson.pptx");
+      expect(prepared.previewPdfUrl).toBe("https://ik.imagekit.io/demo/previews/Lesson.pdf");
+      expect(prepared.previewEngine).toBe("libreoffice-lossless");
+      expect(prepared.slideCount).toBe(1);
+      expect(prepared.slideMedia).toHaveLength(1);
+      expect(prepared.allowView).toBe(true);
+      expect(prepared.allowDownload).toBe(false);
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  it("renders interactive audio and video players overlaid on PPTX slides without cutting off controls", async () => {
+    const pdfjsLib = await import("pdfjs-dist");
+    pdfjsLib.getDocument.mockImplementation(() => ({
+      promise: Promise.resolve(mockPdfDoc),
+      destroy: vi.fn(async () => {})
+    }));
+
+    const originalClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", { value: 800, configurable: true });
+
+    const mediaCourse = {
+      id: 208,
+      nombre: "Fonética Inglesa Con Audio y Video",
+      descripcion: "Vocales cortas y largas",
+      archivos: [
+        {
+          name: "Vocales.pptx",
+          fileType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+          size: "5.40 MB",
+          url: "https://ik.imagekit.io/demo/Vocales.pptx",
+          previewPdfUrl: "https://ik.imagekit.io/demo/previews/Vocales.pdf",
+          allowView: true,
+          allowDownload: false,
+          slideMedia: [
+            {
+              id: "slide-1-media-1",
+              pageNumber: 1,
+              type: "audio",
+              url: "https://ik.imagekit.io/demo/media/i-corta.mp3",
+              title: "Audio /ɪ/ i corta",
+              leftPct: 5,
+              topPct: 20,
+              widthPct: 16,
+              heightPct: 10
+            },
+            {
+              id: "slide-1-media-2",
+              pageNumber: 1,
+              type: "video",
+              url: "https://ik.imagekit.io/demo/media/pronunciacion.mp4",
+              title: "Video pronunciación",
+              leftPct: 25,
+              topPct: 20,
+              widthPct: 25,
+              heightPct: 18
+            }
+          ]
+        }
+      ]
+    };
+
+    axios.get.mockImplementation((url) => {
+      if (url.includes("/api/admin/student-access/status/")) {
+        return Promise.resolve({ data: { hasAccess: true } });
+      }
+      if (url.includes("/api/users/infoproducts/")) {
+        return Promise.resolve({ data: [mediaCourse] });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    try {
+      renderViewer();
+
+      await waitFor(() => {
+        expect(screen.getByText("Fonética Inglesa Con Audio y Video")).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByText("Fonética Inglesa Con Audio y Video"));
+
+      await waitFor(() => {
+        expect(screen.getByLabelText("Reproducir Audio /ɪ/ i corta")).toBeInTheDocument();
+      });
+
+      expect(screen.getByText("Audios y videos — Diapositiva 1")).toBeInTheDocument();
+      expect(screen.getByText("Video pronunciación")).toBeInTheDocument();
+      expect(document.querySelectorAll("audio[src='https://ik.imagekit.io/demo/media/i-corta.mp3']").length).toBeGreaterThanOrEqual(1);
+      expect(document.querySelectorAll("video[src='https://ik.imagekit.io/demo/media/pronunciacion.mp4']").length).toBeGreaterThanOrEqual(1);
+    } finally {
+      if (originalClientWidth) {
+        Object.defineProperty(HTMLElement.prototype, "clientWidth", originalClientWidth);
+      } else {
+        delete HTMLElement.prototype.clientWidth;
+      }
+    }
+  });
+
+  it("never creates or exposes scenarios for non-docentes courses", () => {
+    expect(isTeacherPackAudience("docentes")).toBe(true);
+    expect(isTeacherPackAudience("estudiantes")).toBe(false);
+    expect(isTeacherPackAudience("lectura")).toBe(false);
+
+    const studentWithLegacy = resolveCourseScenarios({
+      id: 1,
+      nombre: "Curso Estudiantes",
+      audience: "estudiantes",
+      speakingActivities: [{ title: "Debe ignorarse", questions: [{ q: "Q" }] }]
+    });
+    expect(studentWithLegacy.scenarios).toEqual([]);
+
+    const emptyDocente = resolveCourseScenarios({
+      id: 2,
+      nombre: "Pack Docentes sin escenarios",
+      audience: "docentes",
+      speakingActivities: []
+    });
+    expect(emptyDocente.scenarios).toEqual([]);
+
+    const filledDocente = resolveCourseScenarios({
+      id: 3,
+      nombre: "Pack Docentes con escenarios",
+      audience: "docentes",
+      speakingActivities: [{ title: "Classroom Setup", questions: [{ q: "How?" }] }]
+    });
+    expect(filledDocente.scenarios).toHaveLength(1);
+  });
+
+  it("renders CourseImageViewer in MisCursos with zoom controls and anti-download protection", async () => {
+    const imgCourse = {
+      id: 301,
+      nombre: "Grammar Maps HD",
+      descripcion: "Mapas visuales",
+      audience: "estudiantes",
+      archivos: [
+        {
+          name: "Tense_Map.png",
+          fileType: "image/png",
+          url: "https://ik.imagekit.io/demo/Tense_Map.png?ik-attachment=true",
+          allowView: true,
+          allowDownload: false,
+          allowPrint: true
+        }
+      ]
+    };
+
+    axios.get.mockImplementation((url) => {
+      if (url.includes("/api/admin/student-access/status/")) {
+        return Promise.resolve({ data: { hasAccess: true } });
+      }
+      if (url.includes("/api/users/infoproducts/")) {
+        return Promise.resolve({ data: [imgCourse] });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    renderViewer();
+
+    await waitFor(() => {
+      expect(screen.getByText("Grammar Maps HD")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText("Grammar Maps HD"));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Tense_Map.png")).toBeInTheDocument();
+    });
+
+    const img = screen.getByAltText("Tense_Map.png");
+    expect(img.getAttribute("src")).toBe("https://ik.imagekit.io/demo/Tense_Map.png");
+    expect(screen.getByText("100%")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTitle("Acercar"));
+    expect(screen.getByText("125%")).toBeInTheDocument();
   });
 });

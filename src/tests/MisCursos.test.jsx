@@ -55,8 +55,26 @@ describe('MisCursos Component', () => {
     expect(screen.queryByText(/You haven't acquired any courses yet/i)).not.toBeInTheDocument();
   });
 
+  const mockApiCourses = (courses) => {
+    axios.get.mockImplementation((url) => {
+      if (url.includes('/api/admin/student-access/status/')) {
+        return Promise.resolve({
+          data: {
+            hasAccess: Array.isArray(courses) && courses.length > 0,
+            hasExpired: false,
+            latestOrder: null
+          }
+        });
+      }
+      if (url.includes('/api/users/infoproducts/')) {
+        return Promise.resolve({ data: courses });
+      }
+      return Promise.resolve({ data: [] });
+    });
+  };
+
   it('renders empty state when user has no courses', async () => {
-    axios.get.mockResolvedValue({ data: [] });
+    mockApiCourses([]);
     
     renderWithContext();
     
@@ -66,7 +84,7 @@ describe('MisCursos Component', () => {
   });
 
   it('renders a list of courses when API returns data', async () => {
-    axios.get.mockResolvedValue({ data: mockCourses });
+    mockApiCourses(mockCourses);
     
     renderWithContext();
     
@@ -77,7 +95,7 @@ describe('MisCursos Component', () => {
   });
 
   it('opens a course viewer when a course is clicked', async () => {
-    axios.get.mockResolvedValue({ data: mockCourses });
+    mockApiCourses(mockCourses);
     
     renderWithContext();
     

@@ -20,6 +20,10 @@ import {
   FiAlertTriangle,
   FiTrash2
 } from 'react-icons/fi';
+import {
+  formatAccessDurationLabel,
+  getAccessCountdownState
+} from '../../utils/accessDurationUtils';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:3003';
 
@@ -31,6 +35,7 @@ export default function AdminStudentAccess({ onUpdate }) {
   const [togglingId, setTogglingId] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
   const [copiedCode, setCopiedCode] = useState(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const fetchStudents = useCallback(async () => {
     setLoading(true);
@@ -56,6 +61,23 @@ export default function AdminStudentAccess({ onUpdate }) {
     fetchStudents();
   }, [fetchStudents]);
 
+  const hasActiveTimedAccess = useMemo(
+    () =>
+      students.some(
+        (s) =>
+          s.accessGranted &&
+          s.earliestExpiresAt &&
+          new Date(s.earliestExpiresAt).getTime() > nowMs
+      ),
+    [students, nowMs]
+  );
+
+  useEffect(() => {
+    if (!hasActiveTimedAccess) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [hasActiveTimedAccess]);
+
   const handleCopyCode = (code) => {
     if (!code) return;
     navigator.clipboard.writeText(code);
@@ -63,23 +85,43 @@ export default function AdminStudentAccess({ onUpdate }) {
     setTimeout(() => setCopiedCode(null), 2000);
   };
 
-  const handleToggleAccess = async (student) => {
-    const willGrant = !student.accessGranted;
-    const actionText = willGrant ? 'Habilitar acceso inmediato' : 'Revocar acceso';
+  const handleToggleAccess = async (student, forceGrant = false) => {
+    const willGrant = forceGrant ? true : !student.accessGranted;
+    const actionText = forceGrant
+      ? 'Renovar y reiniciar cuenta regresiva'
+      : willGrant
+      ? 'Habilitar acceso inmediato'
+      : 'Revocar acceso';
     const confirmColor = willGrant ? '#10B981' : '#EF4444';
+    const timedItems = (Array.isArray(student.items) ? student.items : []).filter(
+      (it) => it?.accessDurationValue > 0
+    );
+    const limitSummaryHtml =
+      willGrant && timedItems.length > 0
+        ? `<p style="margin-top: 8px; color: #FBBF24;">⏱ Al habilitar se iniciará la cuenta regresiva configurada (${timedItems
+            .map((it) => formatAccessDurationLabel(it.accessDurationValue, it.accessDurationUnit))
+            .join(', ')}).</p>`
+        : '';
 
     const result = await Swal.fire({
-      title: willGrant ? '¿Habilitar acceso al curso?' : '¿Revocar acceso al estudiante?',
+      title: forceGrant
+        ? '¿Renovar acceso del estudiante?'
+        : willGrant
+        ? '¿Habilitar acceso al curso?'
+        : '¿Revocar acceso al estudiante?',
       html: `
         <div style="text-align: left; font-size: 13px; line-height: 1.5; color: #D1D5DB;">
           <p><strong>Estudiante:</strong> ${student.name || 'Sin nombre'}</p>
           <p><strong>Email:</strong> ${student.userEmail || 'Sin email'}</p>
           <p><strong>Código de Verificación:</strong> <code style="color: #A78BFA; font-weight: bold;">${student.verificationCode}</code></p>
           <p style="margin-top: 10px; color: ${willGrant ? '#34D399' : '#F87171'};">
-            ${willGrant
+            ${forceGrant
+              ? '✅ Se reiniciará la cuenta regresiva completa a partir de este momento.'
+              : willGrant
               ? '✅ El estudiante tendrá acceso completo e inmediato a los cursos y prácticas interactivas en su panel.'
               : '⚠️ El estudiante quedará bloqueado y no podrá ver ni acceder a los contenidos del curso.'}
           </p>
+          ${limitSummaryHtml}
         </div>
       `,
       icon: willGrant ? 'question' : 'warning',
@@ -107,7 +149,13 @@ export default function AdminStudentAccess({ onUpdate }) {
               ? {
                   ...s,
                   accessGranted: res.data.order.accessGranted,
-                  accessGrantedAt: res.data.order.accessGrantedAt
+                  accessGrantedAt: res.data.order.accessGrantedAt,
+                  items: res.data.order.items || s.items,
+                  hasTimeLimit: res.data.order.hasTimeLimit ?? s.hasTimeLimit,
+                  earliestExpiresAt: res.data.order.earliestExpiresAt ?? null,
+                  latestExpiresAt: res.data.order.latestExpiresAt ?? null,
+                  allExpired: res.data.order.allExpired ?? false,
+                  anyExpired: res.data.order.anyExpired ?? false
                 }
               : s
           )
@@ -115,8 +163,14 @@ export default function AdminStudentAccess({ onUpdate }) {
 
         Swal.fire({
           icon: 'success',
-          title: willGrant ? '¡Acceso Habilitado!' : 'Acceso Revocado',
-          text: willGrant
+          title: forceGrant
+            ? '¡Tiempo Renovado!'
+            : willGrant
+            ? '¡Acceso Habilitado!'
+            : 'Acceso Revocado',
+          text: forceGrant
+            ? `Se reinició la cuenta regresiva de acceso para ${student.name}.`
+            : willGrant
             ? `El alumno ${student.name} ya puede acceder a su curso.`
             : `Se ha retirado el acceso para ${student.name}.`,
           background: '#19191B',
@@ -439,6 +493,8 @@ export default function AdminStudentAccess({ onUpdate }) {
             const isGranted = Boolean(student.accessGranted);
             const isToggling = togglingId === student.id;
             const items = Array.isArray(student.items) ? student.items : [];
+            const countdown = getAccessCountdownState(student.earliestExpiresAt, nowMs);
+            const isExpired = isGranted && (student.allExpired || (countdown.hasLimit && countdown.isExpired));
 
             // Formateo de número para WhatsApp
             const cleanPhone = (student.cellphone || '').replace(/\D/g, '');
@@ -500,12 +556,18 @@ export default function AdminStudentAccess({ onUpdate }) {
                       {/* Estado del Permiso de Acceso */}
                       <span
                         className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border inline-flex items-center gap-1 ${
-                          isGranted
+                          isExpired
+                            ? 'bg-red-50 text-red-700 border-red-200'
+                            : isGranted
                             ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
                             : 'bg-red-50 text-red-700 border-red-200'
                         }`}
                       >
-                        {isGranted ? (
+                        {isExpired ? (
+                          <>
+                            <FiLock className="w-3 h-3" /> Tiempo Vencido (Bloqueado)
+                          </>
+                        ) : isGranted ? (
                           <>
                             <FiUnlock className="w-3 h-3" /> Acceso Permitido
                           </>
@@ -515,6 +577,13 @@ export default function AdminStudentAccess({ onUpdate }) {
                           </>
                         )}
                       </span>
+
+                      {isGranted && countdown.hasLimit && !isExpired && (
+                        <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full border bg-amber-50 text-amber-800 border-amber-200 inline-flex items-center gap-1 font-mono">
+                          <FiClock className="w-3 h-3 shrink-0" />
+                          Restan: {countdown.formatted}
+                        </span>
+                      )}
 
                       <span className="text-[11px] text-neutral-400">
                         {formatDate(student.createdAt)}
@@ -554,9 +623,16 @@ export default function AdminStudentAccess({ onUpdate }) {
                       {items.map((item, idx) => (
                         <span
                           key={idx}
-                          className="text-[11px] bg-[#F1F1EB] text-neutral-800 px-2 py-0.5 rounded-md font-medium"
+                          className="text-[11px] bg-[#F1F1EB] text-neutral-800 px-2 py-0.5 rounded-md font-medium inline-flex items-center gap-1.5"
                         >
-                          {item.title || item.nombre} {item.quantity > 1 ? `(x${item.quantity})` : ''}
+                          <span>
+                            {item.title || item.nombre} {item.quantity > 1 ? `(x${item.quantity})` : ''}
+                          </span>
+                          {item.accessDurationValue > 0 && (
+                            <span className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0 rounded font-semibold">
+                              ⏱ {formatAccessDurationLabel(item.accessDurationValue, item.accessDurationUnit)}
+                            </span>
+                          )}
                         </span>
                       ))}
                       <span className="text-[11px] font-bold text-neutral-900 ml-1">
@@ -565,12 +641,25 @@ export default function AdminStudentAccess({ onUpdate }) {
                     </div>
                   </div>
 
-                  {/* Acciones de Permiso (Botón Principal + Eliminar) */}
-                  <div className="flex items-center gap-2.5 shrink-0 w-full sm:w-auto justify-end border-t sm:border-t-0 pt-3 sm:pt-0">
+                  {/* Acciones de Permiso (Botón Principal + Renovar + Eliminar) */}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto justify-end border-t sm:border-t-0 pt-3 sm:pt-0">
+                    {isGranted && (student.hasTimeLimit || isExpired) && (
+                      <button
+                        type="button"
+                        disabled={isToggling || deletingId === student.id}
+                        onClick={() => handleToggleAccess(student, true)}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200 transition-all shadow-2xs"
+                        title="Reiniciar la cuenta regresiva del acceso desde este momento"
+                      >
+                        <FiRefreshCw className="w-3.5 h-3.5" />
+                        <span>Renovar Tiempo</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       disabled={isToggling || deletingId === student.id}
-                      onClick={() => handleToggleAccess(student)}
+                      onClick={() => handleToggleAccess(student, false)}
                       className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all shadow-sm ${
                         isGranted
                           ? 'bg-red-50 text-red-700 hover:bg-red-100 border border-red-200'

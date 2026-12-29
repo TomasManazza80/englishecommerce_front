@@ -5,6 +5,7 @@ import { useDispatch } from "react-redux";
 import { Add } from "../../store/redux/cart/CartAction";
 import Swal from "sweetalert2";
 import { useLenis } from "lenis/react";
+import { formatCourseLevelShort } from "../../utils/englishLevels";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -323,7 +324,7 @@ export default function ProductDetails() {
             </p>
 
             {/* KPI / Social Proof Row */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-surface-container-low p-4 rounded-2xl border border-white/5">
+            <div className="grid grid-cols-2 gap-3 bg-surface-container-low p-4 rounded-2xl border border-white/5">
               <div className="flex flex-col">
                 <div className="flex items-center gap-1 text-tertiary">
                   <span className="material-symbols-outlined text-[18px]" style={{ fontVariationSettings: "'FILL' 1" }}>
@@ -334,12 +335,10 @@ export default function ProductDetails() {
                 <span className="text-xs text-on-surface-variant">840+ valoraciones</span>
               </div>
               <div className="flex flex-col">
-                <span className="text-xl font-bold text-on-surface">B1 → C1</span>
-                <span className="text-xs text-on-surface-variant">Rango de Nivel</span>
-              </div>
-              <div className="flex flex-col">
-                <span className="text-xl font-bold text-on-surface">12 Sem.</span>
-                <span className="text-xs text-on-surface-variant">Acceso vitalicio</span>
+                <span className="text-xl font-bold text-on-surface">
+                  {formatCourseLevelShort(product?.subcategoria) || "B1 → C1"}
+                </span>
+                <span className="text-xs text-on-surface-variant">Nivel de Inglés Requerido</span>
               </div>
             </div>
 

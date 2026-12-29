@@ -36,10 +36,14 @@ import FilePermissionSwitches, {
 import MisCursos from "../../MisCursos/MisCursos";
 import {
   buildUpdatedFilePermissions,
-  withDefaultFilePermissions,
-  getFilePermissionBadgeMeta
+  getFilePermissionBadgeMeta,
+  hasHqPdfPreview
 } from "../../../utils/mapPrintPolicy";
+import { uploadAndPrepareCourseFile } from "../../../utils/courseFileUtils";
+import { ENGLISH_LEVELS, formatCourseLevelShort } from "../../../utils/englishLevels";
+import { isTeacherPackAudience } from "../../../utils/courseQuestions";
 import { DEFAULT_HOME_CATEGORIES } from "../../../utils/homeCategoryUtils";
+import PackAccessDurationField from "../../../components/admin/PackAccessDurationField";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 const getTodayDate = () => new Date().toISOString().split("T")[0];
@@ -145,18 +149,6 @@ const DEFAULT_HTML_SCENARIOS = [
   }
 ];
 
-const ENGLISH_LEVELS = [
-  { code: "A1", label: "A1 · Principiante (Beginner)", short: "A1 · Principiante" },
-  { code: "A2", label: "A2 · Elemental (Elementary)", short: "A2 · Elemental" },
-  { code: "A1 / A2", label: "A1 / A2 · Básico Inicial", short: "A1 / A2 · Básico" },
-  { code: "B1", label: "B1 · Intermedio (Intermediate)", short: "B1 · Intermedio" },
-  { code: "B2", label: "B2 · Intermedio Alto (Upper-Intermediate)", short: "B2 · Intermedio Alto" },
-  { code: "B1 / B2", label: "B1 / B2 · Intermedio a Intermedio Alto", short: "B1 / B2 · Intermedio" },
-  { code: "C1", label: "C1 · Avanzado (Advanced)", short: "C1 · Avanzado" },
-  { code: "C2", label: "C2 · Dominio / Bilingüe (Proficiency)", short: "C2 · Dominio" },
-  { code: "Todos los niveles", label: "Todos los niveles (A1 – C2)", short: "Todos los niveles" }
-];
-
 const initialProductState = {
   audience: "",
   nombre: "",
@@ -171,7 +163,9 @@ const initialProductState = {
   speakingActivities: [],
   fechaActualizacionPrecio: getTodayDate(),
   ultimaFechaCargoStock: getTodayDate(),
-  color: "#0f172a"
+  color: "#0f172a",
+  accessDurationValue: null,
+  accessDurationUnit: "days"
 };
 
 const detectFileMetadata = (fileName = "", mime = "") => {
@@ -515,7 +509,7 @@ const CourseInteractivePreviewModal = ({ producto, onClose }) => {
                     "Aprende a comunicarte con total seguridad en reuniones ejecutivas, entrevistas internacionales y presentaciones de alto impacto con feedback fonético en milisegundos."}
                 </p>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-surface-container-low p-4 rounded-2xl border border-white/5">
+                <div className="grid grid-cols-2 gap-3 bg-surface-container-low p-4 rounded-2xl border border-white/5">
                   <div className="flex flex-col">
                     <div className="flex items-center gap-1 text-tertiary">
                       <span className="material-symbols-outlined text-[18px]" style={{ fontVariationSettings: "'FILL' 1" }}>
@@ -527,13 +521,9 @@ const CourseInteractivePreviewModal = ({ producto, onClose }) => {
                   </div>
                   <div className="flex flex-col">
                     <span className="text-lg font-bold text-on-surface truncate">
-                      {producto?.subcategoria?.split("·")[0]?.trim() || "B1 → C1"}
+                      {formatCourseLevelShort(producto?.subcategoria) || "B1 → C1"}
                     </span>
                     <span className="text-xs text-on-surface-variant">Rango de Nivel</span>
-                  </div>
-                  <div className="flex flex-col">
-                    <span className="text-xl font-bold text-on-surface">12 Sem.</span>
-                    <span className="text-xs text-on-surface-variant">Acceso vitalicio</span>
                   </div>
                 </div>
 
@@ -878,30 +868,15 @@ export default function CargaDeProductos() {
     setUploadingFiles(true);
     try {
       const uploadedItems = await Promise.all(
-        files.map(async (file) => {
-          const meta = detectFileMetadata(file.name, file.type);
-          const url = await uploadFileToCloud(file, "/products/materials");
-          const sizeMB = (file.size / (1024 * 1024)).toFixed(2) + " MB";
-
-          let pdfBase64 = null;
-          if (meta.badge === "PDF") {
-            pdfBase64 = await new Promise((resolve) => {
-              const r = new FileReader();
-              r.onload = () => resolve(r.result.split(",")[1]);
-              r.onerror = () => resolve(null);
-              r.readAsDataURL(file);
-            });
-          }
-
-          return withDefaultFilePermissions({
-            name: file.name,
-            url,
-            fileType: meta.fileType,
-            badge: meta.badge,
-            size: sizeMB,
-            _pdfBase64: pdfBase64
-          }, nuevoProducto);
-        })
+        files.map((file) =>
+          uploadAndPrepareCourseFile(file, {
+            apiUrl: API_URL,
+            uploadFileToCloud,
+            detectFileMetadata,
+            course: nuevoProducto,
+            includeNombre: false
+          })
+        )
       );
 
       setNuevoProducto((prev) => ({
@@ -1163,10 +1138,12 @@ export default function CargaDeProductos() {
     setSavingCourse(true);
     try {
       const cleanFiles = (nuevoProducto.archivosInfoproducto || []).map(({ _pdfBase64, ...rest }) => rest);
-      const scenariosToSave =
-        Array.isArray(nuevoProducto.speakingActivities) && nuevoProducto.speakingActivities.length > 0
+      const isTeacherPack = isTeacherPackAudience(nuevoProducto.audience);
+      const scenariosToSave = isTeacherPack
+        ? Array.isArray(nuevoProducto.speakingActivities)
           ? nuevoProducto.speakingActivities
-          : DEFAULT_HTML_SCENARIOS;
+          : []
+        : [];
 
       const priceNum = Number(nuevoProducto.precioInfoproducto) || 0;
 
@@ -1209,7 +1186,9 @@ export default function CargaDeProductos() {
 
       Swal.fire({
         title: "¡Curso Creado con Éxito!",
-        html: `El curso <b>"${nuevoProducto.nombre}"</b> (${matLabel}) se guardó con <b>${cleanFiles.length} archivo(s)</b> y <b>${scenariosToSave.length} escenarios interactivos de IA</b>.`,
+        html: isTeacherPack
+          ? `El pack docente <b>"${nuevoProducto.nombre}"</b> (${matLabel}) se guardó con <b>${cleanFiles.length} archivo(s)</b> y <b>${scenariosToSave.length} escenario(s)</b>.`
+          : `El curso <b>"${nuevoProducto.nombre}"</b> (${matLabel}) se guardó con <b>${cleanFiles.length} archivo(s)</b>.`,
         icon: "success",
         confirmButtonColor: "#0f172a"
       });
@@ -1236,6 +1215,38 @@ export default function CargaDeProductos() {
   const selectedScenario = currentScenarios[activeScenarioIdx] || null;
   const selectedQuestion =
     selectedScenario?.questions?.[activeQuestionIdx] || selectedScenario?.questions?.[0] || null;
+
+  const isTeacherSelected = isTeacherPackAudience(nuevoProducto.audience);
+  const visibleSteps = [
+    {
+      num: 1,
+      title: "1. Tipo de Material y Datos",
+      sub: currentMaterialType
+        ? `${currentMaterialType.emoji} ${currentMaterialType.title}`
+        : "Docentes, Estudiantes o Lectura"
+    },
+    {
+      num: 2,
+      title: "2. Archivos (PPT, PDF, Word)",
+      sub: `${nuevoProducto.archivosInfoproducto.length} archivo(s) cargado(s)`
+    },
+    ...(isTeacherSelected
+      ? [
+          {
+            num: 3,
+            title: "3. Escenarios Docentes (IA / PDF)",
+            sub: `${currentScenarios.length} escenario(s) interactivo(s)`
+          }
+        ]
+      : [])
+  ];
+  const maxStep = isTeacherSelected ? 3 : 2;
+
+  useEffect(() => {
+    if (!isTeacherSelected && step > 2) {
+      setStep(2);
+    }
+  }, [isTeacherSelected, step]);
 
   return (
     <div className="p-6 space-y-6 max-w-7xl mx-auto bg-[#E8E6DF] rounded-2xl font-['Inter',sans-serif] text-neutral-900">
@@ -1307,27 +1318,9 @@ export default function CargaDeProductos() {
         </div>
       </div>
 
-      {/* ── BARRA DE 3 PASOS NAVEGABLES ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        {[
-          {
-            num: 1,
-            title: "1. Tipo de Material y Datos",
-            sub: currentMaterialType
-              ? `${currentMaterialType.emoji} ${currentMaterialType.title}`
-              : "Docentes, Estudiantes o Lectura"
-          },
-          {
-            num: 2,
-            title: "2. Archivos (PPT, PDF, Word)",
-            sub: `${nuevoProducto.archivosInfoproducto.length} archivo(s) cargado(s)`
-          },
-          {
-            num: 3,
-            title: "3. Ejercicios IA desde PDF",
-            sub: `${currentScenarios.length} escenario(s) interactivo(s)`
-          }
-        ].map((item) => {
+      {/* ── BARRA DE PASOS NAVEGABLES ── */}
+      <div className={`grid grid-cols-1 ${isTeacherSelected ? "sm:grid-cols-3" : "sm:grid-cols-2"} gap-4`}>
+        {visibleSteps.map((item) => {
           const isActive = step === item.num;
           const isDone =
             (item.num === 1 && nuevoProducto.audience && nuevoProducto.nombre) ||
@@ -1487,7 +1480,7 @@ export default function CargaDeProductos() {
                 <div className="md:col-span-4">
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="text-xs font-medium text-neutral-500 uppercase tracking-wider">
-                      Precio de Venta ($) *
+                      Precio de Venta ($ ARS) *
                     </label>
                     <button
                       type="button"
@@ -1626,6 +1619,20 @@ export default function CargaDeProductos() {
                     />
                   </div>
                 </div>
+
+                {/* TIEMPO LÍMITE DE ACCESO AL PACK */}
+                <PackAccessDurationField
+                  variant="warm"
+                  durationValue={nuevoProducto.accessDurationValue}
+                  durationUnit={nuevoProducto.accessDurationUnit}
+                  onChange={(val, unit) =>
+                    setNuevoProducto((p) => ({
+                      ...p,
+                      accessDurationValue: val,
+                      accessDurationUnit: unit
+                    }))
+                  }
+                />
 
                 {/* Beneficios / Resumen del Curso */}
                 <div className="md:col-span-7">
@@ -1894,6 +1901,16 @@ export default function CargaDeProductos() {
                                   >
                                     {permBadge.label}
                                   </span>
+                                  {hasHqPdfPreview(archivo) && (
+                                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-lg border bg-violet-50 text-violet-700 border-violet-200">
+                                      Vista HD lista
+                                    </span>
+                                  )}
+                                  {Array.isArray(archivo.slideMedia) && archivo.slideMedia.length > 0 && (
+                                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-lg border bg-sky-50 text-sky-700 border-sky-200">
+                                      {archivo.slideMedia.length} audio/video
+                                    </span>
+                                  )}
                                   {archivo.size && (
                                     <span className="text-[11px] text-neutral-500">
                                       {archivo.size}
@@ -1969,7 +1986,7 @@ export default function CargaDeProductos() {
         {/* =================================================================== */}
         {/* PASO 3: GENERAR EJERCICIOS CON IA DESDE UN PDF                      */}
         {/* =================================================================== */}
-        {step === 3 && (
+        {step === 3 && isTeacherSelected && (
           <motion.div
             key="step3"
             initial={{ opacity: 0, y: 6 }}
@@ -2355,7 +2372,7 @@ export default function CargaDeProductos() {
         </div>
 
         <div className="flex items-center gap-3">
-          {step < 3 ? (
+          {step < maxStep ? (
             <button
               type="button"
               onClick={() => {

@@ -3,8 +3,8 @@ import { createPortal } from "react-dom";
 import { FiX, FiZoomIn, FiZoomOut, FiMove, FiMaximize2, FiCheck, FiRefreshCcw } from "react-icons/fi";
 import Swal from "sweetalert2";
 
-const OUTPUT_WIDTH = 1280;
-const OUTPUT_HEIGHT = 720;
+const OUTPUT_WIDTH = 1920;
+const OUTPUT_HEIGHT = 1080;
 
 export default function CoverImageCropModal({
   isOpen,
@@ -146,6 +146,8 @@ export default function CoverImageCropModal({
       canvas.width = OUTPUT_WIDTH;
       canvas.height = OUTPUT_HEIGHT;
       const ctx = canvas.getContext("2d");
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
 
       ctx.fillStyle = "#19191B";
       ctx.fillRect(0, 0, OUTPUT_WIDTH, OUTPUT_HEIGHT);
@@ -166,7 +168,7 @@ export default function CoverImageCropModal({
         canvas.toBlob(
           (b) => (b ? resolve(b) : reject(new Error("No se pudo generar la imagen recortada."))),
           "image/jpeg",
-          0.92
+          0.95
         );
       });
 

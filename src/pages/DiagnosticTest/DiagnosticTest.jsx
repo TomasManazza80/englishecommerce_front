@@ -1399,8 +1399,8 @@ export default function DiagnosticTest() {
                               <div className="space-y-2.5 pt-1">
                                 {Number(course.precioVenta) > 0 && (
                                   <p className="text-base font-extrabold text-on-surface">
-                                    ${Number(course.precioVenta).toLocaleString("en-US")}{" "}
-                                    <span className="text-xs font-normal text-outline">USD</span>
+                                    ${Number(course.precioVenta).toLocaleString("es-AR")}{" "}
+                                    <span className="text-xs font-normal text-outline">ARS</span>
                                   </p>
                                 )}
 

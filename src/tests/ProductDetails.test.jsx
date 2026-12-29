@@ -58,6 +58,11 @@ describe("ProductDetails", () => {
       expect(screen.getByRole("heading", { name: "Avanzado" })).toBeInTheDocument();
     });
 
+    expect(screen.getByText("4.9/5")).toBeInTheDocument();
+    expect(screen.getByText("B1 → C1")).toBeInTheDocument();
+    expect(screen.queryByText("12 Sem.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Acceso vitalicio")).not.toBeInTheDocument();
+
     expect(screen.queryByText("Este curso incluye:")).not.toBeInTheDocument();
     expect(screen.queryByText(/material\(es\) oficial\(es\) de estudio/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/práctica\(s\) guiada\(s\) con IA/i)).not.toBeInTheDocument();
@@ -103,5 +108,26 @@ describe("ProductDetails", () => {
 
     expect(screen.getByText("Material de estudio descargable")).toBeInTheDocument();
     expect(container.textContent).not.toMatch(/certificado|garant[ií]a|expectativas|reembolso/i);
+  });
+
+  it("displays the dynamic CEFR English level stored in subcategoria", async () => {
+    axios.get.mockResolvedValueOnce({
+      data: {
+        id: 101,
+        nombre: "Inglés Desde Cero",
+        categoria: "Principiantes",
+        subcategoria: "A1 · Principiante (Beginner)",
+        precioVenta: 15000,
+        descripcion: "Curso inicial."
+      }
+    });
+
+    renderProductDetails("101");
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Inglés Desde Cero" })).toBeInTheDocument();
+    });
+
+    expect(screen.getByText("A1 · Principiante")).toBeInTheDocument();
   });
 });

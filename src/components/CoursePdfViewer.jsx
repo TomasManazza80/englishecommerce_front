@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import { stripAttachmentParams } from "../utils/mapPrintPolicy";
+import { SlideAudioOverlay, SlideVideoOverlay, SlideMediaStrip } from "./SlideMediaPlayers";
 
 const safeDestroyResource = (resource) => {
   if (!resource) return;
@@ -28,7 +29,9 @@ function PdfPageCanvas({
   containerWidth,
   zoom,
   allowDownload,
-  registerPageRef
+  registerPageRef,
+  pageMedia = [],
+  onExpandVideo = null
 }) {
   const canvasRef = useRef(null);
   const wrapperRef = useRef(null);
@@ -57,8 +60,8 @@ function PdfPageCanvas({
         if (cancelled) return;
 
         const baseViewport = page.getViewport({ scale: 1 });
-        const availableW = Math.max(260, containerWidth - 32);
-        const fitScale = Math.min(2.2, Math.max(0.35, availableW / baseViewport.width));
+        const availableW = Math.max(280, containerWidth - 16);
+        const fitScale = Math.min(3.0, Math.max(0.35, availableW / baseViewport.width));
         const cssScale = fitScale * (zoom / 100);
         const cssViewport = page.getViewport({ scale: cssScale });
 
@@ -69,8 +72,22 @@ function PdfPageCanvas({
         const canvas = canvasRef.current;
         if (!canvas) return;
 
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const renderViewport = page.getViewport({ scale: cssScale * dpr });
+        // Renderizado HiDPI de ultra alta definición: mínimo 2.5x de oversampling en pantallas 1x
+        // y hasta 3.5x en Retina, acotado por dimensión máxima y presupuesto seguro de píxeles.
+        const deviceDpr = Math.max(1, window.devicePixelRatio || 1);
+        const targetOversample = Math.min(3.5, Math.max(2.5, deviceDpr * 1.75));
+        const maxCanvasDim = 6144;
+        const maxCanvasPixels = 16777216;
+        const maxScaleByW = maxCanvasDim / Math.max(1, baseViewport.width);
+        const maxScaleByH = maxCanvasDim / Math.max(1, baseViewport.height);
+        const maxScaleByArea = Math.sqrt(
+          maxCanvasPixels / Math.max(1, baseViewport.width * baseViewport.height)
+        );
+        const renderScale = Math.max(
+          cssScale,
+          Math.min(cssScale * targetOversample, maxScaleByW, maxScaleByH, maxScaleByArea)
+        );
+        const renderViewport = page.getViewport({ scale: renderScale });
 
         if (renderTaskRef.current && typeof renderTaskRef.current.cancel === "function") {
           try {
@@ -85,6 +102,8 @@ function PdfPageCanvas({
 
         const ctx = canvas.getContext("2d", { alpha: false });
         if (!ctx) return;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
 
         const task = page.render({
           canvasContext: ctx,
@@ -150,7 +169,53 @@ function PdfPageCanvas({
             className="absolute inset-0 z-10 bg-transparent select-none"
           />
         )}
+
+        {isRendered &&
+          pageMedia.map((mediaItem, mIdx) => {
+            const hasCoords =
+              Number.isFinite(mediaItem?.leftPct) &&
+              Number.isFinite(mediaItem?.topPct) &&
+              Number(mediaItem?.widthPct) > 0 &&
+              Number(mediaItem?.heightPct) > 0;
+            if (!hasCoords) return null;
+
+            return (
+              <div
+                key={mediaItem.id || `${pageNumber}-media-${mIdx}`}
+                style={{
+                  left: `${mediaItem.leftPct}%`,
+                  top: `${mediaItem.topPct}%`,
+                  width: `${mediaItem.widthPct}%`,
+                  height: `${mediaItem.heightPct}%`
+                }}
+                className="absolute z-20"
+              >
+                {mediaItem.type === "video" ? (
+                  <SlideVideoOverlay
+                    item={mediaItem}
+                    allowDownload={allowDownload}
+                    onExpand={onExpandVideo}
+                  />
+                ) : (
+                  <SlideAudioOverlay item={mediaItem} allowDownload={allowDownload} />
+                )}
+              </div>
+            );
+          })}
       </div>
+
+      {pageMedia.length > 0 && (
+        <div
+          style={dimensions.width > 0 ? { width: `${dimensions.width}px`, maxWidth: "100%" } : { width: "100%" }}
+          className="mt-1"
+        >
+          <SlideMediaStrip
+            items={pageMedia}
+            allowDownload={allowDownload}
+            heading={`Audios y videos — Diapositiva ${pageNumber}`}
+          />
+        </div>
+      )}
 
       <span className="text-[11px] font-semibold text-on-surface-variant/80 select-none">
         Página {pageNumber} de {numPages}
@@ -172,7 +237,8 @@ export default function CoursePdfViewer({
   onDownload = null,
   apiUrl = "",
   courseId = null,
-  isExpanded = false
+  isExpanded = false,
+  slideMedia = []
 }) {
   const scrollViewportRef = useRef(null);
   const pageRefsMap = useRef(new Map());
@@ -184,6 +250,7 @@ export default function CoursePdfViewer({
   const [containerWidth, setContainerWidth] = useState(0);
   const [loading, setLoading] = useState(true);
   const [previewError, setPreviewError] = useState(false);
+  const [expandedVideoItem, setExpandedVideoItem] = useState(null);
 
   const registerPageRef = useCallback((pageNum, node) => {
     if (node) {
@@ -431,8 +498,8 @@ export default function CoursePdfViewer({
           <span className="min-w-[46px] text-center font-bold text-white text-[11px]">{zoom}%</span>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.min(250, z + 25))}
-            disabled={zoom >= 250}
+            onClick={() => setZoom((z) => Math.min(300, z + 25))}
+            disabled={zoom >= 300}
             className="w-7 h-7 rounded-lg bg-surface-container-high hover:bg-white/15 disabled:opacity-40 text-white font-bold flex items-center justify-center border border-white/10 transition-colors"
             title="Acercar"
           >
@@ -467,7 +534,7 @@ export default function CoursePdfViewer({
         ref={scrollViewportRef}
         onScroll={handleScroll}
         data-lenis-prevent
-        className="flex-1 min-h-0 overflow-y-auto overflow-x-auto p-4 sm:p-6 bg-[#0d0917]"
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-auto p-2 sm:p-3.5 bg-[#0d0917]"
       >
         {loading ? (
           <div className="w-full h-full min-h-[300px] flex flex-col items-center justify-center gap-3 text-on-surface-variant">
@@ -476,21 +543,66 @@ export default function CoursePdfViewer({
           </div>
         ) : (
           <div className="flex flex-col items-center gap-6 min-w-full w-fit mx-auto pb-4">
-            {Array.from({ length: numPages }, (_, idx) => (
-              <PdfPageCanvas
-                key={`${url}-page-${idx + 1}`}
-                pdfDoc={pdfDoc}
-                pageNumber={idx + 1}
-                numPages={numPages}
-                containerWidth={containerWidth}
-                zoom={zoom}
-                allowDownload={allowDownload}
-                registerPageRef={registerPageRef}
-              />
-            ))}
+            {Array.from({ length: numPages }, (_, idx) => {
+              const pageNumber = idx + 1;
+              const pageMedia = Array.isArray(slideMedia)
+                ? slideMedia.filter((m) => Number(m?.pageNumber) === pageNumber)
+                : [];
+              return (
+                <PdfPageCanvas
+                  key={`${url}-page-${pageNumber}`}
+                  pdfDoc={pdfDoc}
+                  pageNumber={pageNumber}
+                  numPages={numPages}
+                  containerWidth={containerWidth}
+                  zoom={zoom}
+                  allowDownload={allowDownload}
+                  registerPageRef={registerPageRef}
+                  pageMedia={pageMedia}
+                  onExpandVideo={setExpandedVideoItem}
+                />
+              );
+            })}
           </div>
         )}
       </div>
+
+      {expandedVideoItem && (
+        <div
+          onClick={() => setExpandedVideoItem(null)}
+          className="fixed inset-0 z-[99999] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl bg-[#120d20] border border-white/15 rounded-2xl p-4 flex flex-col gap-3 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm font-bold text-white truncate">
+                {expandedVideoItem.title || "Video de la diapositiva"}
+              </span>
+              <button
+                type="button"
+                onClick={() => setExpandedVideoItem(null)}
+                className="px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold text-white"
+              >
+                Cerrar
+              </button>
+            </div>
+            <video
+              src={stripAttachmentParams(expandedVideoItem.url)}
+              controls
+              autoPlay
+              playsInline
+              controlsList={allowDownload ? undefined : "nodownload noremoteplayback"}
+              disablePictureInPicture={!allowDownload}
+              onContextMenu={(e) => {
+                if (!allowDownload) e.preventDefault();
+              }}
+              className="w-full max-h-[75vh] rounded-xl bg-black object-contain"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

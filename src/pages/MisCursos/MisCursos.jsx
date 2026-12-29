@@ -17,12 +17,16 @@ import {
   FiX
 } from "react-icons/fi";
 import CoursePdfViewer from "../../components/CoursePdfViewer";
+import CourseImageViewer from "../../components/CourseImageViewer";
+import { SlideMediaStrip } from "../../components/SlideMediaPlayers";
 import {
   isPdfFile,
   isVideoFile,
   isAudioFile,
   isImageFile,
   isOfficeFile,
+  isPowerPointFile,
+  convertPowerPointToHqPreview,
   downloadCourseFile
 } from "../../utils/courseFileUtils";
 import {
@@ -31,9 +35,19 @@ import {
   canViewFile,
   canPrintFile,
   getSafeWebPreviewUrl,
-  stripAttachmentParams
+  stripAttachmentParams,
+  hasHqPdfPreview
 } from "../../utils/mapPrintPolicy";
-import { resolveCourseScenarios } from "../../utils/courseQuestions";
+import {
+  resolveCourseScenarios,
+  normalizeCourseScenarios,
+  isTeacherPackAudience
+} from "../../utils/courseQuestions";
+import { formatCourseLevelShort } from "../../utils/englishLevels";
+import {
+  formatAccessDurationLabel,
+  getAccessCountdownState
+} from "../../utils/accessDurationUtils";
 import { useTutorSpeech } from "../../hooks/useTutorSpeech";
 import AiTutorChatPanel from "../../components/AiTutorChatPanel";
 import CourseQuestionEditorModal from "../../components/CourseQuestionEditorModal";
@@ -515,9 +529,12 @@ export default function MisCursos({
   const [selectedFile, setSelectedFile] = useState(null);
   const [userEmail, setUserEmail] = useState("");
   const [hasGrantedAccess, setHasGrantedAccess] = useState(false);
+  const [hasExpiredAccess, setHasExpiredAccess] = useState(false);
+  const [expiredAtInfo, setExpiredAtInfo] = useState(null);
   const [pendingOrder, setPendingOrder] = useState(null);
   const [rechecking, setRechecking] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Reader & Viewer state
   const [currentPage, setCurrentPage] = useState(1);
@@ -526,6 +543,9 @@ export default function MisCursos({
   const [viewerBlackout, setViewerBlackout] = useState(false);
   const [isViewerExpanded, setIsViewerExpanded] = useState(false);
   const [printingFileKey, setPrintingFileKey] = useState(null);
+  const [hqPdfByUrl, setHqPdfByUrl] = useState({});
+  const [slideMediaByUrl, setSlideMediaByUrl] = useState({});
+  const hqConversionInFlightRef = useRef(new Set());
   const blackoutLockUntilRef = useRef(0);
 
   // ── 15 SPEAKING SCENARIOS STATE (Matching the HTML format) ──
@@ -581,6 +601,8 @@ export default function MisCursos({
     setLoading(true);
     let loadedCourses = [];
     let granted = false;
+    let expiredAccess = false;
+    let expiredAtVal = null;
     let pending = null;
 
     if (authCtx.token) {
@@ -611,14 +633,18 @@ export default function MisCursos({
 
             if (statusRes?.data) {
               granted = Boolean(statusRes.data.hasAccess);
+              expiredAccess = Boolean(statusRes.data.hasExpired);
+              expiredAtVal = statusRes.data.expiredAt || null;
               if (statusRes.data.latestOrder && !statusRes.data.latestOrder.accessGranted) {
+                pending = statusRes.data.latestOrder;
+              } else if (expiredAccess && statusRes.data.latestOrder) {
                 pending = statusRes.data.latestOrder;
               }
             }
           }
 
           // Fallback a localStorage si completó checkout recientemente
-          if (!pending && !granted) {
+          if (!pending && !granted && !expiredAccess) {
             const savedCode = localStorage.getItem("bloom_verification_code");
             if (savedCode) {
               pending = {
@@ -630,9 +656,13 @@ export default function MisCursos({
             }
           }
 
-          if (granted) {
+          if (granted || expiredAccess) {
             const res = await axios.get(`${API_URL}/api/users/infoproducts/${encodeURIComponent(email)}`);
             loadedCourses = res.data || [];
+            if (Array.isArray(loadedCourses) && loadedCourses.length > 0 && loadedCourses.every((c) => c.isExpired)) {
+              granted = false;
+              expiredAccess = true;
+            }
           } else {
             loadedCourses = [];
           }
@@ -655,6 +685,8 @@ export default function MisCursos({
     }
 
     setHasGrantedAccess(granted);
+    setHasExpiredAccess(expiredAccess);
+    setExpiredAtInfo(expiredAtVal);
     setPendingOrder(pending);
     setInfoproductos(loadedCourses);
     setLoading(false);
@@ -1149,15 +1181,56 @@ export default function MisCursos({
     }
   };
 
+  // Mejora automática a vista HD (PDF sin pérdida + extracción de audio/video) para PowerPoints antiguos
+  useEffect(() => {
+    if (!selectedFile || viewFormat !== "embed") return;
+    if (!canViewFile(selectedFile) || !isPowerPointFile(selectedFile)) return;
+    const hasPdf = hasHqPdfPreview(selectedFile);
+    const hasMediaChecked = Array.isArray(selectedFile.slideMedia);
+    if (hasPdf && hasMediaChecked) return;
+
+    const cleanUrl = stripAttachmentParams(selectedFile.url || "");
+    if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) return;
+    if (hqPdfByUrl[cleanUrl] || slideMediaByUrl[cleanUrl] || hqConversionInFlightRef.current.has(cleanUrl)) return;
+
+    let cancelled = false;
+    hqConversionInFlightRef.current.add(cleanUrl);
+
+    convertPowerPointToHqPreview(
+      { url: cleanUrl, name: selectedFile.name || selectedFile.nombre },
+      API_URL
+    )
+      .then((res) => {
+        if (cancelled || !res) return;
+        if (res.converted && res.previewPdfUrl) {
+          setHqPdfByUrl((prev) => ({ ...prev, [cleanUrl]: res.previewPdfUrl }));
+        }
+        if (Array.isArray(res.slideMedia) && res.slideMedia.length > 0) {
+          setSlideMediaByUrl((prev) => ({ ...prev, [cleanUrl]: res.slideMedia }));
+        }
+      })
+      .finally(() => {
+        hqConversionInFlightRef.current.delete(cleanUrl);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedFile, viewFormat, hqPdfByUrl, slideMediaByUrl]);
+
   const handlePrintCourseFile = async (e, file) => {
     if (e) e.stopPropagation();
-    if (!file?.url || !canPrintFile(file, selectedCourse) || printingFileKey) return;
+    const resolvedPrintUrl =
+      file?.previewPdfUrl ||
+      hqPdfByUrl[stripAttachmentParams(file?.url || "")] ||
+      file?.url;
+    if (!resolvedPrintUrl || !canPrintFile(file, selectedCourse) || printingFileKey) return;
 
-    const fileKey = file.url || file.name || "print";
+    const fileKey = resolvedPrintUrl || file.name || "print";
     setPrintingFileKey(fileKey);
 
     try {
-      const res = await fetch(file.url);
+      const res = await fetch(resolvedPrintUrl);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob = await res.blob();
       const blobUrl = URL.createObjectURL(blob);
@@ -1188,13 +1261,61 @@ export default function MisCursos({
 
       document.body.appendChild(iframe);
     } catch {
-      window.open(file.url, "_blank", "noopener,noreferrer");
+      window.open(resolvedPrintUrl, "_blank", "noopener,noreferrer");
     } finally {
       setPrintingFileKey(null);
     }
   };
 
+  const hasTimedCourseActive = React.useMemo(() => {
+    if (previewCourse || authCtx.role === "admin") return false;
+    if (selectedCourse?.fechaExpiracion && !selectedCourse?.isExpired) return true;
+    return infoproductos.some((c) => c?.fechaExpiracion && !c?.isExpired);
+  }, [infoproductos, selectedCourse, previewCourse, authCtx.role]);
+
+  useEffect(() => {
+    if (!hasTimedCourseActive) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [hasTimedCourseActive]);
+
+  useEffect(() => {
+    if (!selectedCourse || previewCourse || authCtx.role === "admin") return;
+    if (!selectedCourse.fechaExpiracion) return;
+    const countdown = getAccessCountdownState(selectedCourse.fechaExpiracion, nowMs);
+    if (!countdown.isExpired) return;
+
+    handleCloseCourse();
+    fetchInfoproducts();
+    Swal.fire({
+      icon: "error",
+      title: "Tiempo límite finalizado",
+      text: `El período de acceso para "${selectedCourse.nombre}" ha finalizado y el curso fue bloqueado automáticamente.`,
+      background: "#18112b",
+      color: "#ffffff",
+      confirmButtonColor: "#7c3aed"
+    });
+  }, [selectedCourse, nowMs, previewCourse, authCtx.role]);
+
   const handleOpenCourse = (curso, forceAccess = false, initialAiState = null) => {
+    const countdown = getAccessCountdownState(curso?.fechaExpiracion, nowMs);
+    const isCourseExpired =
+      !previewCourse &&
+      authCtx.role !== "admin" &&
+      (Boolean(curso?.isExpired) || (countdown.hasLimit && countdown.isExpired));
+
+    if (isCourseExpired) {
+      Swal.fire({
+        icon: "error",
+        title: "Curso Bloqueado",
+        text: "El tiempo límite de acceso para este pack ha finalizado. Comunicate con el administrador si necesitás renovarlo.",
+        background: "#18112b",
+        color: "#ffffff",
+        confirmButtonColor: "#7c3aed"
+      });
+      return;
+    }
+
     if (!forceAccess && !previewCourse && !hasGrantedAccess && authCtx.role !== "admin") {
       Swal.fire({
         icon: "warning",
@@ -1501,12 +1622,14 @@ export default function MisCursos({
       })
     : infoproductos;
 
-  const activeScenario = activeScenariosList[currentSc] || activeScenariosList[0];
-  const activeQuestionObj = activeScenario.questions[currentQ] || activeScenario.questions[0];
+  const activeScenario = activeScenariosList[currentSc] || activeScenariosList[0] || null;
+  const activeQuestionObj =
+    activeScenario?.questions?.[currentQ] || activeScenario?.questions?.[0] || null;
   const currentScScores = qScores[currentSc] || [];
-  const scAvgScore = currentScScores.length
-    ? Math.round(currentScScores.reduce((a, b) => a + (b || 0), 0) / activeScenario.questions.length)
-    : 0;
+  const scAvgScore =
+    activeScenario && currentScScores.length
+      ? Math.round(currentScScores.reduce((a, b) => a + (b || 0), 0) / activeScenario.questions.length)
+      : 0;
   const summaryMedalInfo =
     scAvgScore >= 85
       ? { emo: "🏆", en: "Excellent!", es: "¡Excelente!" }
@@ -1550,6 +1673,68 @@ export default function MisCursos({
               <div className="flex flex-col items-center justify-center py-20 text-on-surface-variant">
                 <div className="w-12 h-12 border-4 border-primary-container border-t-transparent rounded-full animate-spin mb-4"></div>
                 <span className="text-xs uppercase tracking-wider font-semibold">Cargando biblioteca de cursos...</span>
+              </div>
+            ) : hasExpiredAccess && !hasGrantedAccess && authCtx.role !== "admin" ? (
+              <div className="max-w-xl mx-auto bg-surface-container-low/90 backdrop-blur-2xl rounded-3xl border border-red-500/35 p-8 sm:p-10 shadow-[0_20px_60px_rgba(0,0,0,0.6)] text-center relative overflow-hidden">
+                <div className="absolute top-0 right-0 w-48 h-48 bg-red-500/10 rounded-full blur-3xl pointer-events-none" />
+
+                <div className="w-16 h-16 rounded-3xl bg-red-500/20 text-red-400 border border-red-500/30 flex items-center justify-center mx-auto mb-5 text-2xl shadow-[0_0_20px_rgba(239,68,68,0.25)]">
+                  <FiLock className="w-8 h-8" />
+                </div>
+
+                <div className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-red-500/20 text-red-300 text-xs font-semibold border border-red-500/30 mb-3">
+                  <FiClock className="w-3.5 h-3.5" /> Tiempo Límite Finalizado
+                </div>
+
+                <h3 className="text-2xl font-black text-white mb-2">Curso Bloqueado por Vencimiento</h3>
+                <p className="text-sm text-neutral-300 leading-relaxed mb-4">
+                  Tu período de acceso asignado para este pack ha finalizado
+                  {expiredAtInfo
+                    ? ` (${new Date(expiredAtInfo).toLocaleString("es-AR", {
+                        day: "2-digit",
+                        month: "2-digit",
+                        year: "numeric",
+                        hour: "2-digit",
+                        minute: "2-digit"
+                      })})`
+                    : ""}
+                  . Para volver a acceder, solicitá la renovación al administrador.
+                </p>
+
+                {pendingOrder?.verificationCode && (
+                  <div className="bg-[#120c1f] border border-red-500/25 rounded-2xl p-4 mb-6 text-center shadow-inner">
+                    <span className="text-[11px] font-semibold text-purple-300 uppercase tracking-widest block mb-1">
+                      Código de Alumno
+                    </span>
+                    <span className="text-xl font-mono font-black text-white tracking-widest">
+                      {pendingOrder.verificationCode}
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-3">
+                  <a
+                    href={`https://wa.me/+5493425466816?text=${encodeURIComponent(
+                      `¡Hola English Bloom! Mi tiempo de acceso al curso finalizó y me gustaría renovarlo. Mi código es: ${pendingOrder?.verificationCode || userEmail || ""}`
+                    )}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full py-3.5 px-6 rounded-full font-bold text-sm text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-110 shadow-[0_0_25px_rgba(16,185,129,0.35)] flex items-center justify-center gap-2 transition-all"
+                  >
+                    <span>Solicitar Renovación por WhatsApp</span>
+                    <FiExternalLink className="w-4 h-4" />
+                  </a>
+
+                  <button
+                    type="button"
+                    onClick={handleRecheckAccess}
+                    disabled={rechecking}
+                    className="w-full py-3 px-6 rounded-full font-semibold text-xs text-neutral-300 hover:text-white bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center gap-2 transition-all"
+                  >
+                    <FiRefreshCw className={`w-3.5 h-3.5 ${rechecking ? "animate-spin" : ""}`} />
+                    <span>{rechecking ? "Comprobando renovación..." : "Reverificar si ya fue renovado"}</span>
+                  </button>
+                </div>
               </div>
             ) : pendingOrder && !hasGrantedAccess && authCtx.role !== "admin" ? (
               <div className="max-w-xl mx-auto bg-surface-container-low/90 backdrop-blur-2xl rounded-3xl border border-amber-500/30 p-8 sm:p-10 shadow-[0_20px_60px_rgba(0,0,0,0.6)] text-center relative overflow-hidden">
@@ -1700,6 +1885,12 @@ export default function MisCursos({
                           : "https://images.unsplash.com/photo-1522202176988-66273c2fd55f?w=800";
 
                       const descItems = parseDescriptionList(curso.descripcion);
+                      const countdown = getAccessCountdownState(curso.fechaExpiracion, nowMs);
+                      const isCourseExpired =
+                        !previewCourse &&
+                        authCtx.role !== "admin" &&
+                        (Boolean(curso.isExpired) || (countdown.hasLimit && countdown.isExpired));
+                      const isUrgent = countdown.hasLimit && !isCourseExpired && countdown.remainingMs < 24 * 60 * 60 * 1000;
 
                       return (
                         <motion.div
@@ -1707,23 +1898,62 @@ export default function MisCursos({
                           initial={{ opacity: 0, y: 30 }}
                           animate={{ opacity: 1, y: 0 }}
                           transition={{ duration: 0.4, delay: Math.min(idx * 0.06, 0.3) }}
-                          whileHover={{ y: -6 }}
+                          whileHover={isCourseExpired ? {} : { y: -6 }}
                           onClick={() => handleOpenCourse(curso)}
-                          className="bg-surface-container-low rounded-2xl sm:rounded-3xl overflow-hidden border border-white/5 hover:border-primary/40 shadow-xl transition-all duration-300 flex flex-col group cursor-pointer"
+                          className={`bg-surface-container-low rounded-2xl sm:rounded-3xl overflow-hidden border shadow-xl transition-all duration-300 flex flex-col group cursor-pointer ${
+                            isCourseExpired
+                              ? "border-red-500/35 opacity-80"
+                              : "border-white/5 hover:border-primary/40"
+                          }`}
                         >
                           {/* Course Cover Image */}
                           <div className="h-36 sm:h-52 relative overflow-hidden bg-surface-container">
                             <img
                               src={coverImg}
                               alt={curso.nombre}
-                              className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
+                              className={`w-full h-full object-cover transition-transform duration-700 ${
+                                isCourseExpired ? "grayscale" : "group-hover:scale-105"
+                              }`}
                             />
                             <div className="absolute inset-0 bg-gradient-to-t from-surface-container-low via-transparent to-black/30"></div>
-                            <div className="absolute top-2.5 left-2.5 sm:top-4 sm:left-4">
+                            <div className="absolute top-2.5 left-2.5 sm:top-4 sm:left-4 flex flex-wrap gap-1.5 pr-2">
                               <span className="bg-surface-container-lowest/80 backdrop-blur-md text-secondary text-[10px] sm:text-[11px] font-bold px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full uppercase tracking-wider border border-white/10">
                                 {curso.categoria || "Activo • Acceso Total"}
                               </span>
+                              {curso.subcategoria && (
+                                <span className="bg-primary-container/90 backdrop-blur-md text-white text-[10px] sm:text-[11px] font-bold px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full border border-white/10">
+                                  {formatCourseLevelShort(curso.subcategoria)}
+                                </span>
+                              )}
                             </div>
+
+                            {isCourseExpired ? (
+                              <div className="absolute inset-0 bg-black/55 backdrop-blur-[1px] flex flex-col items-center justify-center p-3 text-center">
+                                <div className="w-10 h-10 rounded-full bg-red-500/25 border border-red-400/50 text-red-200 flex items-center justify-center mb-1.5">
+                                  <FiLock className="w-5 h-5" />
+                                </div>
+                                <span className="text-xs font-bold text-red-200">
+                                  Curso Bloqueado
+                                </span>
+                                <span className="text-[10px] text-red-100/80">
+                                  Tiempo límite finalizado
+                                </span>
+                              </div>
+                            ) : countdown.hasLimit && authCtx.role !== "admin" && !previewCourse ? (
+                              <div
+                                className={`absolute bottom-2.5 left-2.5 right-2.5 px-2.5 py-1 rounded-xl backdrop-blur-md border text-[11px] font-bold flex items-center justify-between gap-2 ${
+                                  isUrgent
+                                    ? "bg-red-950/85 border-red-400/40 text-red-200"
+                                    : "bg-black/75 border-amber-400/35 text-amber-200"
+                                }`}
+                              >
+                                <span className="inline-flex items-center gap-1">
+                                  <FiClock className="w-3 h-3 shrink-0" />
+                                  Tiempo restante:
+                                </span>
+                                <span className="font-mono">{countdown.formatted}</span>
+                              </div>
+                            ) : null}
                           </div>
 
                           {/* Course Card Body */}
@@ -1749,11 +1979,25 @@ export default function MisCursos({
 
                             <div className="pt-3 sm:pt-4 border-t border-white/5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-1.5 sm:gap-0">
                               <span className="text-[11px] sm:text-xs font-semibold text-outline uppercase tracking-wider">
-                                {curso.archivos?.length || 4} Materiales • 15 Escenarios IA
+                                {(() => {
+                                  const filesLen = curso.archivos?.length || 0;
+                                  const scLen = isTeacherPackAudience(curso.audience)
+                                    ? normalizeCourseScenarios(curso.speakingActivities).length
+                                    : 0;
+                                  return `${filesLen} ${filesLen === 1 ? "Material adjunto" : "Materiales adjuntos"}${
+                                    scLen > 0 ? ` • ${scLen} Escenarios IA` : ""
+                                  }`;
+                                })()}
                               </span>
-                              <span className="text-xs font-bold text-primary group-hover:translate-x-1 transition-transform flex items-center gap-1">
-                                Ver Materiales &rarr;
-                              </span>
+                              {isCourseExpired ? (
+                                <span className="text-xs font-bold text-red-400 flex items-center gap-1">
+                                  <FiLock className="w-3.5 h-3.5" /> Acceso vencido
+                                </span>
+                              ) : (
+                                <span className="text-xs font-bold text-primary group-hover:translate-x-1 transition-transform flex items-center gap-1">
+                                  Ver Materiales &rarr;
+                                </span>
+                              )}
                             </div>
                           </div>
                         </motion.div>
@@ -1841,6 +2085,35 @@ export default function MisCursos({
                     );
                   })()}
 
+                  {(() => {
+                    const viewerCountdown = getAccessCountdownState(selectedCourse?.fechaExpiracion, nowMs);
+                    if (previewCourse && selectedCourse?.accessDurationValue > 0) {
+                      return (
+                        <div className="hidden md:flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/30 text-xs text-amber-200 font-semibold">
+                          <FiClock className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            Límite: {formatAccessDurationLabel(selectedCourse.accessDurationValue, selectedCourse.accessDurationUnit)}
+                          </span>
+                        </div>
+                      );
+                    }
+                    if (!viewerCountdown.hasLimit || authCtx.role === "admin") return null;
+                    const urgent = viewerCountdown.remainingMs < 24 * 60 * 60 * 1000;
+                    return (
+                      <div
+                        className={`flex items-center gap-1.5 px-3 py-1 rounded-full border text-xs font-bold font-mono ${
+                          urgent
+                            ? "bg-red-500/20 border-red-400/40 text-red-200 animate-pulse"
+                            : "bg-amber-500/15 border-amber-400/30 text-amber-200"
+                        }`}
+                        title="Cuenta regresiva de acceso al pack"
+                      >
+                        <FiClock className="w-3.5 h-3.5 shrink-0" />
+                        <span>{viewerCountdown.formatted}</span>
+                      </div>
+                    );
+                  })()}
+
                   <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-container-high border border-white/5 text-xs">
                     <span className="material-symbols-outlined text-[15px] text-tertiary" style={{ fontVariationSettings: "'FILL' 1" }}>
                       star
@@ -1875,18 +2148,20 @@ export default function MisCursos({
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-1.5 bg-surface-container-high rounded-full px-3 py-1 text-xs border border-white/5">
-                    <span className="text-on-surface-variant">Escenario:</span>
-                    <strong className="text-primary">
-                      {activeScenario.num} / {activeScenariosList.length}
-                    </strong>
-                    <span className="text-outline">•</span>
-                    <span className="text-secondary font-semibold">{activeScenario.title}</span>
-                  </div>
+                  {activeScenario && (
+                    <div className="flex items-center gap-1.5 bg-surface-container-high rounded-full px-3 py-1 text-xs border border-white/5">
+                      <span className="text-on-surface-variant">Escenario:</span>
+                      <strong className="text-primary">
+                        {activeScenario.num} / {activeScenariosList.length}
+                      </strong>
+                      <span className="text-outline">•</span>
+                      <span className="text-secondary font-semibold">{activeScenario.title}</span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Right: View Switcher */}
-                {selectedFile && (
+                {selectedFile && (activeScenariosList.length > 0 || viewFormat === "interactive") && (
                   <div className="flex items-center gap-3">
                     <button
                       type="button"
@@ -1910,10 +2185,24 @@ export default function MisCursos({
             </div>
 
             {/* Main Content Layout Grid (Compact Left Sidebar + Wide/Centered Content) */}
-            <div className="w-full max-w-[1800px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 flex-1">
+            <div
+              className={`w-full mx-auto flex-1 ${
+                viewFormat === "embed"
+                  ? "max-w-[1920px] px-2.5 sm:px-4 lg:px-6 py-4 sm:py-5"
+                  : "max-w-[1800px] px-4 sm:px-6 lg:px-8 py-6 sm:py-8"
+              }`}
+            >
               {/* Course Hero Banner */}
-              <div className="mb-6 sm:mb-8 bg-surface-container rounded-3xl p-3 sm:p-4 shadow-xl border border-white/5 overflow-hidden">
-                <div className="relative w-full h-48 sm:h-60 rounded-2xl overflow-hidden shadow-inner border border-white/5 bg-surface-container-lowest">
+              <div
+                className={`${
+                  viewFormat === "embed" ? "mb-4 sm:mb-5 p-2 sm:p-3" : "mb-6 sm:mb-8 p-3 sm:p-4"
+                } bg-surface-container rounded-3xl shadow-xl border border-white/5 overflow-hidden`}
+              >
+                <div
+                  className={`relative w-full ${
+                    viewFormat === "embed" ? "h-28 sm:h-36" : "h-48 sm:h-60"
+                  } rounded-2xl overflow-hidden shadow-inner border border-white/5 bg-surface-container-lowest`}
+                >
                   <img
                     src={
                       selectedCourse.imagenes?.[0]?.url ||
@@ -1924,10 +2213,15 @@ export default function MisCursos({
                     className="w-full h-full object-cover"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-surface-container via-surface-container/40 to-black/20" />
-                  <div className="absolute top-3 left-3 sm:top-4 sm:left-4">
+                  <div className="absolute top-3 left-3 sm:top-4 sm:left-4 flex flex-wrap items-center gap-2">
                     <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-surface-container-lowest/80 backdrop-blur-md text-secondary text-[10px] font-bold tracking-wider uppercase border border-white/10">
                       {selectedCourse.categoria || "B1 / B2 • British English"}
                     </span>
+                    {selectedCourse.subcategoria && (
+                      <span className="inline-flex items-center px-3 py-1 rounded-full bg-primary-container/90 backdrop-blur-md text-white text-[10px] font-bold border border-white/10">
+                        Nivel: {formatCourseLevelShort(selectedCourse.subcategoria)}
+                      </span>
+                    )}
                   </div>
                   <div className="absolute bottom-4 left-4 right-4 sm:bottom-5 sm:left-6 sm:right-6">
                     <h1 className="text-xl sm:text-2xl lg:text-3xl font-extrabold text-white tracking-tight leading-snug drop-shadow-md">
@@ -1940,7 +2234,11 @@ export default function MisCursos({
               <div
                 data-testid="course-content-grid"
                 data-view-format={viewFormat}
-                className="grid grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)] xl:grid-cols-[280px_minmax(0,1fr)] gap-6 items-start"
+                className={`grid grid-cols-1 items-start ${
+                  viewFormat === "embed"
+                    ? "lg:grid-cols-[240px_minmax(0,1fr)] xl:grid-cols-[250px_minmax(0,1fr)] gap-4 sm:gap-5"
+                    : "lg:grid-cols-[260px_minmax(0,1fr)] xl:grid-cols-[280px_minmax(0,1fr)] gap-6"
+                }`}
               >
                 {/* ======================================================== */}
                 {/* LEFT SIDEBAR: Course Resources (far left, compact)       */}
@@ -2104,8 +2402,9 @@ export default function MisCursos({
                     <div>
                       <span className="text-base font-bold block leading-tight">💬 Conversar con Tutor IA</span>
                       <p className="text-xs text-white/85 mt-1.5 leading-relaxed">
-                        Practica las preguntas de &ldquo;{selectedCourse?.nombre || "este material"}&rdquo; ({activeScenariosList.length}{" "}
-                        {activeScenariosList.length === 1 ? "escenario" : "escenarios"}) con corrección y voz humana en vivo.
+                        {activeScenariosList.length > 0
+                          ? `Practica las preguntas de "${selectedCourse?.nombre || "este material"}" (${activeScenariosList.length} ${activeScenariosList.length === 1 ? "escenario" : "escenarios"}) con corrección y voz humana en vivo.`
+                          : `Practica el contenido de "${selectedCourse?.nombre || "este material"}" conversando con corrección y voz humana en vivo.`}
                       </p>
                     </div>
                     <button
@@ -2159,18 +2458,20 @@ export default function MisCursos({
                           }}
                           className={
                             isViewerExpanded
-                              ? "fixed inset-0 z-[5000] bg-surface-container-lowest p-4 sm:p-6 flex flex-col gap-3 select-none print:hidden"
-                              : "relative bg-surface-container-lowest rounded-3xl p-6 shadow-2xl border border-white/5 overflow-hidden flex flex-col gap-4 print:hidden"
+                              ? "fixed inset-0 z-[5000] bg-surface-container-lowest p-2 sm:p-4 flex flex-col gap-2.5 select-none print:hidden"
+                              : "relative bg-surface-container-lowest rounded-3xl p-3 sm:p-4 shadow-2xl border border-white/5 overflow-hidden flex flex-col gap-3 print:hidden"
                           }
                         >
                           <div
                             className={`relative w-full rounded-2xl overflow-hidden bg-black shadow-inner ${
-                              isViewerExpanded ? "flex-1 min-h-0" : "aspect-video"
+                              isViewerExpanded ? "flex-1 min-h-0" : "aspect-video max-h-[82vh]"
                             }`}
                           >
                             <video
                               src={stripAttachmentParams(selectedFile.url)}
                               controls
+                              playsInline
+                              preload="metadata"
                               controlsList={canDownload ? undefined : "nodownload noremoteplayback"}
                               disablePictureInPicture={!canDownload}
                               onContextMenu={(e) => {
@@ -2210,16 +2511,18 @@ export default function MisCursos({
                                 </span>
                                 <span>{isViewerExpanded ? "Salir" : "Pantalla completa"}</span>
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setIsViewerExpanded(false);
-                                  setViewFormat("interactive");
-                                }}
-                                className="text-primary hover:underline font-bold"
-                              >
-                                Ver Escenarios &rarr;
-                              </button>
+                              {activeScenariosList.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setIsViewerExpanded(false);
+                                    setViewFormat("interactive");
+                                  }}
+                                  className="text-primary hover:underline font-bold"
+                                >
+                                  Ver Escenarios &rarr;
+                                </button>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -2238,8 +2541,15 @@ export default function MisCursos({
                        const isImg = isImageFile(selectedFile);
                        const isAud = isAudioFile(selectedFile);
                        const isOffice = isOfficeFile(selectedFile);
-                       const safeOfficeUrl = isOffice ? getSafeWebPreviewUrl(selectedFile, API_URL) : null;
-                       const safeWebPreviewUrl = !isOffice ? getSafeWebPreviewUrl(selectedFile, API_URL) : null;
+                       const hqPdfUrl = hasHqPdfPreview(selectedFile)
+                         ? stripAttachmentParams(selectedFile.previewPdfUrl)
+                         : hqPdfByUrl[url] || null;
+                       const resolvedSlideMedia =
+                         Array.isArray(selectedFile.slideMedia) && selectedFile.slideMedia.length > 0
+                           ? selectedFile.slideMedia
+                           : slideMediaByUrl[url] || [];
+                       const safeOfficeUrl = isOffice && !hqPdfUrl ? getSafeWebPreviewUrl(selectedFile, API_URL) : null;
+                       const safeWebPreviewUrl = !isOffice && !hqPdfUrl ? getSafeWebPreviewUrl(selectedFile, API_URL) : null;
                        const isData = rawUrl.startsWith("data:");
                        let content;
                        if (!canView) {
@@ -2278,16 +2588,13 @@ export default function MisCursos({
                          );
                        } else if (isImg) {
                          content = (
-                           <img
-                             src={url}
-                             alt={selectedFile.name || selectedFile.nombre}
-                             draggable={canDownload}
-                             onContextMenu={(e) => {
-                               if (!canDownload) e.preventDefault();
-                             }}
-                             className={`w-full h-full object-contain rounded-2xl bg-black/40 ${
-                               canDownload ? "" : "select-none pointer-events-none"
-                             }`}
+                           <CourseImageViewer
+                             url={url}
+                             fileName={selectedFile.name || selectedFile.nombre || "Imagen"}
+                             allowDownload={canDownload}
+                             allowPrint={canPrint}
+                             onPrint={(e) => handlePrintCourseFile(e, selectedFile)}
+                             onDownload={(e) => downloadCourseFile(e, selectedFile, selectedCourse)}
                            />
                          );
                        } else if (isAud) {
@@ -2304,10 +2611,10 @@ export default function MisCursos({
                              />
                            </div>
                          );
-                       } else if (isPdf) {
+                       } else if (isPdf || hqPdfUrl) {
                          content = (
                            <CoursePdfViewer
-                             url={url}
+                             url={hqPdfUrl || url}
                              fileName={selectedFile.name || selectedFile.nombre || "Documento.pdf"}
                              allowDownload={canDownload}
                              allowPrint={canPrint}
@@ -2316,31 +2623,45 @@ export default function MisCursos({
                              apiUrl={API_URL}
                              courseId={selectedCourse?.id}
                              isExpanded={isViewerExpanded}
+                             slideMedia={resolvedSlideMedia}
                            />
                          );
                        } else if (isOffice && safeOfficeUrl) {
                          content = (
-                           <div className="relative w-full h-full rounded-2xl overflow-hidden border border-white/5 bg-white">
-                             <iframe
-                               src={safeOfficeUrl}
-                               className="w-full h-full border-0"
-                               title={selectedFile.name || selectedFile.nombre}
-                               sandbox="allow-scripts allow-same-origin allow-forms"
-                             />
-                             {!canDownload && (
-                               <>
-                                 <div
-                                   onContextMenu={(e) => e.preventDefault()}
-                                   title="Descarga deshabilitada — Solo visualización en web"
-                                   className="absolute bottom-0 right-0 w-28 h-8 z-20 bg-[#262626] flex items-center justify-center text-[10px] text-white/70 font-semibold select-none cursor-not-allowed"
-                                 >
-                                   🔒 Solo web
-                                 </div>
-                                 <div
-                                   onContextMenu={(e) => e.preventDefault()}
-                                   className="absolute bottom-0 left-0 w-12 h-8 z-20 bg-[#262626] cursor-default"
+                           <div className="flex flex-col gap-3 w-full h-full min-h-0">
+                             <div className="relative flex-1 min-h-[540px] sm:min-h-[660px] lg:min-h-[760px] rounded-2xl overflow-hidden border border-white/5 bg-white">
+                               <iframe
+                                 src={safeOfficeUrl}
+                                 className="w-full h-full border-0"
+                                 title={selectedFile.name || selectedFile.nombre}
+                                 allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+                                 allowFullScreen
+                                 sandbox="allow-scripts allow-same-origin allow-forms"
+                               />
+                               {!canDownload && (
+                                 <>
+                                   <div
+                                     onContextMenu={(e) => e.preventDefault()}
+                                     title="Descarga deshabilitada — Solo visualización en web"
+                                     className="absolute bottom-0 right-0 w-28 h-8 z-20 bg-[#262626] flex items-center justify-center text-[10px] text-white/70 font-semibold select-none cursor-not-allowed"
+                                   >
+                                     🔒 Solo web
+                                   </div>
+                                   <div
+                                     onContextMenu={(e) => e.preventDefault()}
+                                     className="absolute bottom-0 left-0 w-12 h-8 z-20 bg-[#262626] cursor-default"
+                                   />
+                                 </>
+                               )}
+                             </div>
+                             {resolvedSlideMedia.length > 0 && (
+                               <div className="max-h-56 overflow-y-auto shrink-0">
+                                 <SlideMediaStrip
+                                   items={resolvedSlideMedia}
+                                   allowDownload={canDownload}
+                                   heading="Audios y videos de la presentación"
                                  />
-                               </>
+                               </div>
                              )}
                            </div>
                          );
@@ -2396,8 +2717,12 @@ export default function MisCursos({
                            }}
                            className={
                              isViewerExpanded
-                               ? "fixed inset-0 z-[5000] bg-surface-container-lowest p-4 sm:p-6 flex flex-col gap-3 select-none print:hidden"
-                               : "relative bg-surface-container-lowest rounded-3xl p-6 shadow-2xl border border-white/5 h-[780px] flex flex-col gap-3 select-none print:hidden"
+                               ? "fixed inset-0 z-[5000] bg-surface-container-lowest p-2 sm:p-4 flex flex-col gap-2.5 select-none print:hidden"
+                               : `relative bg-surface-container-lowest rounded-3xl p-3 sm:p-4 shadow-2xl border border-white/5 flex flex-col gap-3 select-none print:hidden ${
+                                   isOffice && !hqPdfUrl && resolvedSlideMedia.length > 0
+                                     ? "min-h-[860px] lg:min-h-[940px]"
+                                     : "min-h-[760px] h-[86vh] lg:min-h-[860px]"
+                                 }`
                            }
                          >
                            <div className="flex items-center justify-between gap-3 text-xs border-b border-white/5 pb-2.5 flex-wrap shrink-0">
@@ -2443,17 +2768,19 @@ export default function MisCursos({
                                  </span>
                                  <span>{isViewerExpanded ? "Salir" : "Pantalla completa"}</span>
                                </button>
-                               <button
-                                 type="button"
-                                 onClick={() => {
-                                   setIsViewerExpanded(false);
-                                   setViewFormat("interactive");
-                                 }}
-                                 className="text-primary hover:underline font-bold text-xs flex items-center gap-1"
-                               >
-                                 <span>Ver Escenarios</span>
-                                 <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
-                               </button>
+                               {activeScenariosList.length > 0 && (
+                                 <button
+                                   type="button"
+                                   onClick={() => {
+                                     setIsViewerExpanded(false);
+                                     setViewFormat("interactive");
+                                   }}
+                                   className="text-primary hover:underline font-bold text-xs flex items-center gap-1"
+                                 >
+                                   <span>Ver Escenarios</span>
+                                   <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
+                                 </button>
+                               )}
                              </div>
                            </div>
                            <div className="relative flex-1 min-h-0">
@@ -2465,6 +2792,35 @@ export default function MisCursos({
                          </div>
                        );
                      })()
+                   ) : !activeScenario ? (
+                    <div
+                      data-testid="interactive-exercises-container"
+                      className="w-full flex flex-col gap-4 pb-8"
+                    >
+                      <div className="bg-surface-container rounded-3xl px-6 py-10 text-center border border-white/10 shadow-xl space-y-3">
+                        <span className="material-symbols-outlined text-[38px] text-primary">menu_book</span>
+                        <h2 className="text-xl font-extrabold text-on-surface">
+                          {selectedCourse?.nombre || "Material del Curso"}
+                        </h2>
+                        <p className="text-xs text-on-surface-variant max-w-md mx-auto">
+                          {selectedFile
+                            ? "Selecciona uno de los archivos en la barra lateral para visualizar el material."
+                            : "Este curso no tiene escenarios interactivos configurados."}
+                        </p>
+                        {canEditCourseQuestions && isTeacherPackAudience(selectedCourse?.audience) && (
+                          <div className="pt-2">
+                            <button
+                              type="button"
+                              onClick={handleOpenQuestionEditor}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-primary-container text-white text-xs font-bold hover:brightness-110 transition-all"
+                            >
+                              <span className="material-symbols-outlined text-[15px]">edit</span>
+                              <span>Agregar escenarios al pack docente</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
                    ) : (
                     <div
                       data-testid="interactive-exercises-container"

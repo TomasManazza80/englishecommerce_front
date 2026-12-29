@@ -31,7 +31,8 @@ import {
   FiShield,
   FiBell,
   FiCheckCircle,
-  FiUsers
+  FiUsers,
+  FiGrid
 } from "react-icons/fi";
 import Swal from "sweetalert2";
 import {
@@ -75,6 +76,7 @@ import AdminCreatePack from "./adminSpeaking/AdminCreatePack.jsx";
 import AdminPackInventory from "./adminSpeaking/AdminPackInventory.jsx";
 import AdminStudentAccess from "./AdminStudentAccess.jsx";
 import AdminDiagnosticLeads from "./AdminDiagnosticLeads.jsx";
+import HomeGridOrganizer from "../../components/admin/HomeGridOrganizer.jsx";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -101,6 +103,12 @@ const ADMIN_MENU_GROUPS = [
   {
     title: "Diseño y Contenido Web",
     items: [
+      {
+        id: "homeGrid",
+        label: "Grilla del Inicio",
+        subtitle: "Ordenar cursos y columnas del Inicio",
+        icon: FiGrid
+      },
       {
         id: "liveEditor",
         label: "Editor Visual en Vivo",
@@ -1018,7 +1026,10 @@ const Admin = () => {
           {seccionActiva === "personalBalance" && <PersonalBalance />}
           {seccionActiva === "Encargos" && <Encargos />}
           {seccionActiva === "caja" && <ModuloCaja />}
-          {seccionActiva === "productos" && <InventarioProductos />}
+          {seccionActiva === "productos" && (
+            <InventarioProductos onOpenHomeGrid={() => setSeccionActiva("homeGrid")} />
+          )}
+          {seccionActiva === "homeGrid" && <HomeGridOrganizer />}
           {seccionActiva === "cargar" && <CargaDeProductos />}
           {seccionActiva === "likes" && <LikesControl />}
           {seccionActiva === "studentAccess" && <AdminStudentAccess onUpdate={obtenerDatos} />}

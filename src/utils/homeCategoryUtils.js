@@ -178,3 +178,54 @@ export const findHomeCategoryByCourse = (
     DEFAULT_HOME_CATEGORIES[0]
   );
 };
+
+export const GRID_COLS_OPTIONS = [
+  { value: "", label: "Automático" },
+  { value: "2", label: "2 columnas" },
+  { value: "3", label: "3 columnas" },
+  { value: "4", label: "4 columnas" },
+  { value: "5", label: "5 columnas" }
+];
+
+export const resolveSectionDesktopCols = (category = {}) => {
+  const explicit = Number(category?.gridCols);
+  if (Number.isInteger(explicit) && explicit >= 2 && explicit <= 5) {
+    return explicit;
+  }
+  return category?.layoutStyle === "teacher" ? 5 : 4;
+};
+
+export const resolveSectionGridCols = (category = {}, breakpoint = "lg") => {
+  if (breakpoint === "base") return 2;
+  const desktopCols = resolveSectionDesktopCols(category);
+  if (breakpoint === "sm") {
+    if (desktopCols === 2) return 2;
+    if (desktopCols === 3 || category?.layoutStyle === "teacher") return 3;
+    return 2;
+  }
+  return desktopCols;
+};
+
+export const getSectionCardBasisClass = (category = {}) => {
+  const desktopCols = resolveSectionDesktopCols(category);
+  if (desktopCols === 2) {
+    return "basis-[calc(50%-0.35rem)] sm:basis-[calc(50%-0.55rem)] lg:basis-[calc(50%-0.75rem)]";
+  }
+  if (desktopCols === 3) {
+    return "basis-[calc(50%-0.35rem)] sm:basis-[calc(33.333%-0.7rem)] lg:basis-[calc(33.333%-0.9rem)]";
+  }
+  if (desktopCols === 5) {
+    return "basis-[calc(50%-0.35rem)] sm:basis-[calc(33.333%-0.7rem)] lg:basis-[calc(20%-0.85rem)]";
+  }
+  return "basis-[calc(50%-0.35rem)] sm:basis-[calc(50%-0.55rem)] lg:basis-[calc(25%-1rem)]";
+};
+
+export const sortCoursesForHomeGrid = (courses = []) => {
+  if (!Array.isArray(courses)) return [];
+  return [...courses].sort((a, b) => {
+    const orderA = Number.isFinite(Number(a?.homeOrder)) ? Number(a.homeOrder) : 0;
+    const orderB = Number.isFinite(Number(b?.homeOrder)) ? Number(b.homeOrder) : 0;
+    if (orderA !== orderB) return orderA - orderB;
+    return Number(a?.id || 0) - Number(b?.id || 0);
+  });
+};

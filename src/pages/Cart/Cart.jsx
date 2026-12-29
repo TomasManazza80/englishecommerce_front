@@ -204,8 +204,8 @@ function Cart() {
 
   const formatPrice = (price) => {
     const numericPrice = parseFloat(price);
-    if (isNaN(numericPrice)) return "$ 0";
-    return new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(numericPrice).replace('ARS', '$');
+    if (isNaN(numericPrice)) return "$0 ARS";
+    return `$${Math.round(numericPrice).toLocaleString("es-AR")} ARS`;
   };
 
   const getProductData = (item) => {

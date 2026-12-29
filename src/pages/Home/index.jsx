@@ -10,8 +10,12 @@ import { jsPDF } from "jspdf";
 import Swal from "sweetalert2";
 import {
   DEFAULT_HOME_CATEGORIES,
-  resolveCourseHomeCategorySlug
+  resolveCourseHomeCategorySlug,
+  resolveSectionGridCols,
+  getSectionCardBasisClass,
+  sortCoursesForHomeGrid
 } from "../../utils/homeCategoryUtils.js";
+import { formatCourseLevelShort } from "../../utils/englishLevels.js";
 
 const HERO_IMG_ALT = "Estudiante practicando inglés conversacional con tablet";
 const HERO_LEGACY_KEY_SEED =
@@ -51,11 +55,6 @@ const HeroTypewriterText = React.memo(({ phrases }) => {
     </span>
   );
 });
-
-// Columnas por breakpoint de cada grilla (deben coincidir con las clases basis-[...])
-const STUDENT_GRID_COLS = { base: 2, sm: 2, lg: 4 };
-const TEACHER_GRID_COLS = { base: 2, sm: 3, lg: 5 };
-const READING_GRID_COLS = { base: 2, sm: 2, lg: 4 };
 
 const DEFAULT_HIGHLIGHTS = ["Acceso inmediato", "Aprendé a tu ritmo", "Desde cualquier dispositivo"];
 
@@ -471,9 +470,6 @@ const HOME = () => {
     return HERO_TYPEWRITER_PHRASES;
   }, [cmsCtx?.texts?.home_hero_typewriter_phrases]);
   const breakpoint = useBreakpoint();
-  const studentCols = STUDENT_GRID_COLS[breakpoint];
-  const teacherCols = TEACHER_GRID_COLS[breakpoint];
-  const readingCols = READING_GRID_COLS[breakpoint];
 
   useEffect(() => {
     if (videoRef.current) {
@@ -580,7 +576,7 @@ const HOME = () => {
         const rawPrice = c.precioVenta ?? c.variantes?.[0]?.precioAlPublico ?? c.precio;
         const priceText =
           rawPrice !== undefined && rawPrice !== null && rawPrice !== ""
-            ? `$${Number(rawPrice).toLocaleString("en-US")}`
+            ? `$${Number(rawPrice).toLocaleString("es-AR")} ARS`
             : "Consultar";
 
         const rawDesc = String(c.descripcion || "Programa de inglés con práctica guiada y material descargable.")
@@ -708,8 +704,9 @@ const HOME = () => {
 
     const price = c.precioVenta ?? c.variantes?.[0]?.precioAlPublico ?? c.precio;
     const priceFormatted = price !== undefined && Number(price) > 0
-      ? `${Number(price).toLocaleString("es-AR")}`
+      ? `$${Number(price).toLocaleString("es-AR")} ARS`
       : "Acceso Inmediato";
+    const levelBadge = formatCourseLevelShort(c.subcategoria);
 
     return {
       id: c.id,
@@ -717,6 +714,7 @@ const HOME = () => {
       description: desc,
       badge: c.categoria || "Tutor IA 24/7",
       badgeIcon: activitiesCount > 0 ? "smart_toy" : "school",
+      levelBadge,
       image: getCourseImage(c, index),
       metricLeft: activitiesCount > 0
         ? `${activitiesCount} Escenarios IA`
@@ -740,11 +738,13 @@ const HOME = () => {
       ? c.descripcion.split("\n")[0]
       : "Materiales listos para usar en el aula o clases online que ahorran horas de preparación y potencian tus clases.";
 
+    const levelBadge = formatCourseLevelShort(c.subcategoria);
+
     return {
       id: c.id,
       title: c.nombre,
       description: desc,
-      levelBadge: c.subcategoria || (activitiesCount > 0 ? `${activitiesCount} Scenarios` : "Teacher Ready"),
+      levelBadge: levelBadge || (activitiesCount > 0 ? `${activitiesCount} Scenarios` : "Teacher Ready"),
       image: getCourseImage(c, index + 3),
       fullDescription: c.descripcion || desc,
       highlights: [
@@ -770,7 +770,7 @@ const HOME = () => {
       description: desc,
       isFree,
       category: c.categoria || "Reading for Pleasure",
-      levelBadge: c.subcategoria || "A2 - B2",
+      levelBadge: formatCourseLevelShort(c.subcategoria) || "A2 - B2",
       image: getCourseImage(c, index + 4),
       audioTime: activitiesCount > 0 ? `${activitiesCount * 3} mins` : "Audio nativo",
       fullDescription: c.descripcion || desc,
@@ -803,7 +803,10 @@ const HOME = () => {
     categoriesList.forEach((c) => grouped.set(c.slug, []));
 
     if (courses && courses.length > 0) {
-      courses.forEach((c) => {
+      const visibleCourses = sortCoursesForHomeGrid(
+        courses.filter((c) => c?.showInHome !== false)
+      );
+      visibleCourses.forEach((c) => {
         const slug = resolveCourseHomeCategorySlug(c, categoriesList);
         if (!grouped.has(slug)) grouped.set(slug, []);
         grouped.get(slug).push(c);
@@ -1205,12 +1208,8 @@ const HOME = () => {
           {/* CONTENT SECTIONS WRAPPER */}
           <div className="w-full px-2 sm:px-4 lg:px-6 space-y-8 sm:space-y-12 pb-6 relative z-10 text-white">
             {visibleHomeSections.map((sec, secIdx) => {
-              const cols =
-                sec.layoutStyle === "teacher"
-                  ? teacherCols
-                  : sec.layoutStyle === "reading"
-                  ? readingCols
-                  : studentCols;
+              const cols = resolveSectionGridCols(sec, breakpoint);
+              const cardBasisClass = getSectionCardBasisClass(sec);
 
               return (
                 <React.Fragment key={sec.slug}>
@@ -1296,7 +1295,7 @@ const HOME = () => {
                             <article
                               key={item.id}
                               onClick={() => item.link && navigate(item.link)}
-                              className="group cursor-pointer flex-1 min-w-0 basis-[calc(50%-0.35rem)] sm:basis-[calc(33.333%-0.7rem)] lg:basis-[calc(20%-0.85rem)] bg-white hover:bg-slate-50/95 rounded-xl sm:rounded-2xl overflow-hidden p-3 sm:p-3 md:p-4 flex flex-col justify-between transition-all duration-300 hover:-translate-y-1.5 shadow-lg hover:ring-2 hover:ring-bloom-300"
+                              className={`group cursor-pointer flex-1 min-w-0 ${cardBasisClass} bg-white hover:bg-slate-50/95 rounded-xl sm:rounded-2xl overflow-hidden p-3 sm:p-3 md:p-4 flex flex-col justify-between transition-all duration-300 hover:-translate-y-1.5 shadow-lg hover:ring-2 hover:ring-bloom-300`}
                             >
                               <div>
                                 <div className="relative -mx-3 -mt-3 sm:-mx-3 sm:-mt-3 md:-mx-4 md:-mt-4 h-28 sm:h-32 md:h-40 overflow-hidden bg-slate-100 mb-2.5 sm:mb-3">
@@ -1366,7 +1365,7 @@ const HOME = () => {
                             <article
                               key={item.id}
                               onClick={() => item.link && navigate(item.link)}
-                              className="group cursor-pointer flex-1 min-w-0 basis-[calc(50%-0.35rem)] sm:basis-[calc(50%-0.55rem)] lg:basis-[calc(25%-1rem)] bg-white hover:bg-slate-50/95 rounded-xl sm:rounded-2xl overflow-hidden p-3 sm:p-3 md:p-4 flex flex-col justify-between transition-all duration-300 hover:-translate-y-1.5 shadow-lg hover:ring-2 hover:ring-bloom-300"
+                              className={`group cursor-pointer flex-1 min-w-0 ${cardBasisClass} bg-white hover:bg-slate-50/95 rounded-xl sm:rounded-2xl overflow-hidden p-3 sm:p-3 md:p-4 flex flex-col justify-between transition-all duration-300 hover:-translate-y-1.5 shadow-lg hover:ring-2 hover:ring-bloom-300`}
                             >
                               <div>
                                 <div className="relative -mx-3 -mt-3 sm:-mx-3 sm:-mt-3 md:-mx-4 md:-mt-4 h-32 sm:h-36 md:h-48 overflow-hidden bg-slate-100 mb-2.5 sm:mb-4">
@@ -1436,19 +1435,26 @@ const HOME = () => {
                             }
                             link={item.link}
                             badge={
-                              <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-surface-container-lowest/90 backdrop-blur-sm text-[10px] font-bold text-white flex items-center gap-1 shadow-sm border border-white/10">
-                                <span className="material-symbols-outlined text-[14px] text-tertiary">
-                                  {item.badgeIcon}
-                                </span>
-                                <span>{item.badge}</span>
-                              </div>
+                              <>
+                                <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-surface-container-lowest/90 backdrop-blur-sm text-[10px] font-bold text-white flex items-center gap-1 shadow-sm border border-white/10">
+                                  <span className="material-symbols-outlined text-[14px] text-tertiary">
+                                    {item.badgeIcon}
+                                  </span>
+                                  <span>{item.badge}</span>
+                                </div>
+                                {item.levelBadge && (
+                                  <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded text-[10px] font-bold bg-primary-container/95 text-white backdrop-blur-sm border border-white/10">
+                                    {item.levelBadge}
+                                  </span>
+                                )}
+                              </>
                             }
                           />
                         ) : (
                           <article
                             key={item.id}
                             onClick={() => item.link && navigate(item.link)}
-                            className="group cursor-pointer flex-1 min-w-0 basis-[calc(50%-0.35rem)] sm:basis-[calc(50%-0.55rem)] lg:basis-[calc(25%-1rem)] bg-white hover:bg-slate-50/95 rounded-xl sm:rounded-2xl overflow-hidden p-3 sm:p-3 md:p-4 flex flex-col justify-between transition-all duration-300 hover:-translate-y-1.5 shadow-lg hover:ring-2 hover:ring-bloom-300"
+                            className={`group cursor-pointer flex-1 min-w-0 ${cardBasisClass} bg-white hover:bg-slate-50/95 rounded-xl sm:rounded-2xl overflow-hidden p-3 sm:p-3 md:p-4 flex flex-col justify-between transition-all duration-300 hover:-translate-y-1.5 shadow-lg hover:ring-2 hover:ring-bloom-300`}
                           >
                             <div>
                               <div className="relative -mx-3 -mt-3 sm:-mx-3 sm:-mt-3 md:-mx-4 md:-mt-4 h-32 sm:h-36 md:h-48 overflow-hidden bg-slate-100 mb-2.5 sm:mb-4">
@@ -1464,6 +1470,11 @@ const HOME = () => {
                                   </span>
                                   <span>{item.badge}</span>
                                 </div>
+                                {item.levelBadge && (
+                                  <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded text-[11px] sm:text-[10px] font-bold bg-primary-container/95 text-white backdrop-blur-sm border border-white/10">
+                                    {item.levelBadge}
+                                  </span>
+                                )}
                               </div>
 
                               <h4 className="text-sm sm:text-sm md:text-base font-bold text-slate-900 group-hover:text-bloom-700 transition-colors mb-1.5 sm:mb-2 leading-snug line-clamp-2">
