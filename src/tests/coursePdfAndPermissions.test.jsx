@@ -766,4 +766,71 @@ describe("MisCursos PDF viewer and per-file download permissions", () => {
     fireEvent.click(screen.getByTitle("Acercar"));
     expect(screen.getByText("125%")).toBeInTheDocument();
   });
+
+  it("renders speaking scenarios directly below the file viewer container instead of in a separate toggle section", async () => {
+    const teacherPackWithFileAndScenarios = {
+      id: 302,
+      nombre: "Everyday English Docentes",
+      descripcion: "Pack docentes con imagen y escenarios",
+      audience: "docentes",
+      archivos: [
+        {
+          name: "Lesson_Slides.png",
+          fileType: "image/png",
+          url: "https://ik.imagekit.io/demo/Lesson_Slides.png",
+          allowView: true,
+          allowDownload: false
+        }
+      ],
+      speakingActivities: [
+        {
+          num: "01",
+          emoji: "☕",
+          title: "Morning Routine",
+          topics: ["daily habits"],
+          questions: [
+            {
+              q: "Describe how you usually start your day.",
+              hint: "Use: 'I usually...'",
+              vocab: ["alarm clock", "commute"]
+            }
+          ]
+        }
+      ]
+    };
+
+    axios.get.mockImplementation((url) => {
+      if (url.includes("/api/admin/student-access/status/")) {
+        return Promise.resolve({ data: { hasAccess: true } });
+      }
+      if (url.includes("/api/users/infoproducts/")) {
+        return Promise.resolve({ data: [teacherPackWithFileAndScenarios] });
+      }
+      return Promise.resolve({ data: [] });
+    });
+
+    renderViewer();
+
+    await waitFor(() => {
+      expect(screen.getByText("Everyday English Docentes")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByText("Everyday English Docentes"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("course-file-viewer-container")).toBeInTheDocument();
+      expect(screen.getByTestId("interactive-exercises-container")).toBeInTheDocument();
+    });
+
+    const viewerEl = screen.getByTestId("course-file-viewer-container");
+    const scenariosEl = screen.getByTestId("interactive-exercises-container");
+
+    expect(screen.getAllByText("Morning Routine").length).toBeGreaterThan(0);
+    expect(screen.getByText("Describe how you usually start your day.")).toBeInTheDocument();
+
+    // Scenarios module must appear right after (below) the file viewer container in the DOM
+    expect(
+      viewerEl.compareDocumentPosition(scenariosEl) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
 });

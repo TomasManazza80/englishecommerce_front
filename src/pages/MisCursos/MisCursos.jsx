@@ -1298,7 +1298,7 @@ export default function MisCursos({
   }, [selectedCourse, nowMs, previewCourse, authCtx.role]);
 
   const handleOpenCourse = (curso, forceAccess = false, initialAiState = null) => {
-    const countdown = getAccessCountdownState(curso?.fechaExpiracion, nowMs);
+    const countdown = getAccessCountdownState(curso?.fechaExpiracion, Math.max(nowMs, Date.now()));
     const isCourseExpired =
       !previewCourse &&
       authCtx.role !== "admin" &&
@@ -2160,24 +2160,22 @@ export default function MisCursos({
                   )}
                 </div>
 
-                {/* Right: View Switcher */}
-                {selectedFile && (activeScenariosList.length > 0 || viewFormat === "interactive") && (
+                {/* Right: Scroll shortcut to scenarios below when both file and scenarios exist */}
+                {selectedFile && activeScenariosList.length > 0 && (
                   <div className="flex items-center gap-3">
                     <button
                       type="button"
-                      onClick={() => setViewFormat((vf) => (vf === "interactive" ? "embed" : "interactive"))}
+                      onClick={() =>
+                        document
+                          .getElementById("speaking-scenarios-module")
+                          ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                      }
                       className="px-3.5 py-1 rounded-full bg-surface-container-high text-on-surface hover:bg-surface-container-highest transition-colors text-xs font-semibold flex items-center gap-1.5 border border-white/5"
                     >
                       <span className="material-symbols-outlined text-[16px] text-primary">
-                        {viewFormat === "interactive" ? "visibility" : "layers"}
+                        south
                       </span>
-                      <span>
-                        {viewFormat === "interactive"
-                          ? isPdfFile(selectedFile)
-                            ? "Ver Documento PDF Original"
-                            : "Ver Archivo del Curso"
-                          : "Ver Escenarios Interactivos"}
-                      </span>
+                      <span>Ir a Escenarios</span>
                     </button>
                   </div>
                 )}
@@ -2419,10 +2417,10 @@ export default function MisCursos({
                 </aside>
 
                 {/* ======================================================== */}
-                {/* CENTER / MAIN PANEL: 15 SPEAKING SCENARIOS OR VIEWER     */}
+                {/* CENTER / MAIN PANEL: FILE VIEWER + SCENARIOS BELOW       */}
                 {/* ======================================================== */}
-                <section className="flex flex-col gap-4 order-1 lg:order-2 min-w-0">
-                  {viewFormat === "embed" && selectedFile && isVideoFile(selectedFile) ? (
+                <section className="flex flex-col gap-6 order-1 lg:order-2 min-w-0">
+                  {selectedFile && isVideoFile(selectedFile) ? (
                     (() => {
                       const { allowView: canView, allowDownload: canDownload } = getFilePermissions(
                         selectedFile,
@@ -2453,6 +2451,7 @@ export default function MisCursos({
                       }
                       return (
                         <div
+                          data-testid="course-file-viewer-container"
                           onContextMenu={(e) => {
                             if (!canDownload) e.preventDefault();
                           }}
@@ -2511,16 +2510,17 @@ export default function MisCursos({
                                 </span>
                                 <span>{isViewerExpanded ? "Salir" : "Pantalla completa"}</span>
                               </button>
-                              {activeScenariosList.length > 0 && (
+                              {activeScenariosList.length > 0 && !isViewerExpanded && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setIsViewerExpanded(false);
-                                    setViewFormat("interactive");
-                                  }}
+                                  onClick={() =>
+                                    document
+                                      .getElementById("speaking-scenarios-module")
+                                      ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                                  }
                                   className="text-primary hover:underline font-bold"
                                 >
-                                  Ver Escenarios &rarr;
+                                  Ir a Escenarios &darr;
                                 </button>
                               )}
                             </div>
@@ -2528,7 +2528,7 @@ export default function MisCursos({
                         </div>
                       );
                     })()
-                  ) : viewFormat === "embed" && selectedFile?.url ? (
+                  ) : selectedFile?.url ? (
                      (() => {
                        const rawUrl = selectedFile.url;
                        const url = stripAttachmentParams(rawUrl);
@@ -2712,6 +2712,7 @@ export default function MisCursos({
                        }
                        return (
                          <div
+                           data-testid="course-file-viewer-container"
                            onContextMenu={(e) => {
                              if (!canDownload) e.preventDefault();
                            }}
@@ -2768,17 +2769,18 @@ export default function MisCursos({
                                  </span>
                                  <span>{isViewerExpanded ? "Salir" : "Pantalla completa"}</span>
                                </button>
-                               {activeScenariosList.length > 0 && (
+                               {activeScenariosList.length > 0 && !isViewerExpanded && (
                                  <button
                                    type="button"
-                                   onClick={() => {
-                                     setIsViewerExpanded(false);
-                                     setViewFormat("interactive");
-                                   }}
+                                   onClick={() =>
+                                     document
+                                       .getElementById("speaking-scenarios-module")
+                                       ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                                   }
                                    className="text-primary hover:underline font-bold text-xs flex items-center gap-1"
                                  >
-                                   <span>Ver Escenarios</span>
-                                   <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
+                                   <span>Ir a Escenarios</span>
+                                   <span className="material-symbols-outlined text-[14px]">arrow_downward</span>
                                  </button>
                                )}
                              </div>
@@ -2792,37 +2794,44 @@ export default function MisCursos({
                          </div>
                        );
                      })()
-                   ) : !activeScenario ? (
-                    <div
-                      data-testid="interactive-exercises-container"
-                      className="w-full flex flex-col gap-4 pb-8"
-                    >
-                      <div className="bg-surface-container rounded-3xl px-6 py-10 text-center border border-white/10 shadow-xl space-y-3">
-                        <span className="material-symbols-outlined text-[38px] text-primary">menu_book</span>
-                        <h2 className="text-xl font-extrabold text-on-surface">
-                          {selectedCourse?.nombre || "Material del Curso"}
-                        </h2>
-                        <p className="text-xs text-on-surface-variant max-w-md mx-auto">
-                          {selectedFile
-                            ? "Selecciona uno de los archivos en la barra lateral para visualizar el material."
-                            : "Este curso no tiene escenarios interactivos configurados."}
-                        </p>
-                        {canEditCourseQuestions && isTeacherPackAudience(selectedCourse?.audience) && (
-                          <div className="pt-2">
-                            <button
-                              type="button"
-                              onClick={handleOpenQuestionEditor}
-                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-primary-container text-white text-xs font-bold hover:brightness-110 transition-all"
-                            >
-                              <span className="material-symbols-outlined text-[15px]">edit</span>
-                              <span>Agregar escenarios al pack docente</span>
-                            </button>
-                          </div>
-                        )}
+                   ) : null}
+
+                  {/* MÓDULO DE ESCENARIOS DEBAJO DEL VISOR DE ARCHIVOS */}
+                  {!activeScenario ? (
+                    (!selectedFile || (canEditCourseQuestions && isTeacherPackAudience(selectedCourse?.audience))) && (
+                      <div
+                        id="speaking-scenarios-module"
+                        data-testid="interactive-exercises-container"
+                        className="w-full flex flex-col gap-4 pb-8"
+                      >
+                        <div className="bg-surface-container rounded-3xl px-6 py-10 text-center border border-white/10 shadow-xl space-y-3">
+                          <span className="material-symbols-outlined text-[38px] text-primary">menu_book</span>
+                          <h2 className="text-xl font-extrabold text-on-surface">
+                            {selectedCourse?.nombre || "Material del Curso"}
+                          </h2>
+                          <p className="text-xs text-on-surface-variant max-w-md mx-auto">
+                            {selectedFile
+                              ? "Este pack para docentes aún no tiene escenarios cargados."
+                              : "Este curso no tiene escenarios interactivos configurados."}
+                          </p>
+                          {canEditCourseQuestions && isTeacherPackAudience(selectedCourse?.audience) && (
+                            <div className="pt-2">
+                              <button
+                                type="button"
+                                onClick={handleOpenQuestionEditor}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-primary-container text-white text-xs font-bold hover:brightness-110 transition-all"
+                              >
+                                <span className="material-symbols-outlined text-[15px]">edit</span>
+                                <span>Agregar escenarios al pack docente</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                   ) : (
+                    )
+                  ) : (
                     <div
+                      id="speaking-scenarios-module"
                       data-testid="interactive-exercises-container"
                       className="w-full flex flex-col gap-4 pb-8"
                     >
@@ -3010,21 +3019,8 @@ export default function MisCursos({
                               ></div>
                             </div>
 
-                            {/* Tag Row */}
-                            <div className="flex gap-2 flex-wrap items-center">
-                              <span className="text-[10px] px-3 py-1 rounded-full font-bold uppercase tracking-wider bg-primary-container/25 text-primary border border-primary/30">
-                                B1/B2
-                              </span>
-                              <span className="text-[10px] px-3 py-1 rounded-full font-bold uppercase tracking-wider bg-secondary-container/30 text-secondary border border-secondary/30">
-                                Speaking
-                              </span>
-                              <span className="text-[10px] px-3 py-1 rounded-full font-bold uppercase tracking-wider bg-surface-container-lowest text-on-surface-variant border border-white/10 ml-auto">
-                                Q {currentQ + 1} / {activeScenario.questions.length}
-                              </span>
-                            </div>
-
-                            {/* Q NAV — 3 Question Bullets */}
-                            <div className="flex items-center gap-2">
+                            {/* Q NAV — Question Bullets + Question Counter */}
+                            <div className="flex items-center gap-2 flex-wrap">
                               {activeScenario.questions.map((_, i) => {
                                 const isDone = qScores[currentSc]?.[i] !== undefined;
                                 const isCurr = i === currentQ;
@@ -3046,6 +3042,9 @@ export default function MisCursos({
                                 );
                               })}
                               <span className="text-[11px] text-outline ml-1">Tap to jump</span>
+                              <span className="text-[10px] px-3 py-1 rounded-full font-bold uppercase tracking-wider bg-surface-container-lowest text-on-surface-variant border border-white/10 ml-auto">
+                                Q {currentQ + 1} / {activeScenario.questions.length}
+                              </span>
                             </div>
 
                             {/* Prompt Text */}
