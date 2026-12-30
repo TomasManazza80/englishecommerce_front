@@ -689,26 +689,27 @@ describe("MisCursos PDF viewer and per-file download permissions", () => {
     }
   });
 
-  it("never creates or exposes scenarios for non-docentes courses", () => {
+  it("resolves saved scenarios for all audiences while returning empty when none were generated", () => {
     expect(isTeacherPackAudience("docentes")).toBe(true);
     expect(isTeacherPackAudience("estudiantes")).toBe(false);
     expect(isTeacherPackAudience("lectura")).toBe(false);
 
-    const studentWithLegacy = resolveCourseScenarios({
+    const studentWithGenerated = resolveCourseScenarios({
       id: 1,
-      nombre: "Curso Estudiantes",
+      nombre: "Curso Estudiantes con IA",
       audience: "estudiantes",
-      speakingActivities: [{ title: "Debe ignorarse", questions: [{ q: "Q" }] }]
+      speakingActivities: [{ title: "Travel Scenario", questions: [{ q: "Where are you going?" }] }]
     });
-    expect(studentWithLegacy.scenarios).toEqual([]);
+    expect(studentWithGenerated.scenarios).toHaveLength(1);
+    expect(studentWithGenerated.hasCustomQuestions).toBe(true);
 
-    const emptyDocente = resolveCourseScenarios({
+    const emptyStudent = resolveCourseScenarios({
       id: 2,
-      nombre: "Pack Docentes sin escenarios",
-      audience: "docentes",
+      nombre: "Curso Estudiantes sin escenarios",
+      audience: "estudiantes",
       speakingActivities: []
     });
-    expect(emptyDocente.scenarios).toEqual([]);
+    expect(emptyStudent.scenarios).toEqual([]);
 
     const filledDocente = resolveCourseScenarios({
       id: 3,

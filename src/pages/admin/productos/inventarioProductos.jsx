@@ -66,7 +66,6 @@ import {
   findHomeCategoryByCourse
 } from "../../../utils/homeCategoryUtils";
 import { ENGLISH_LEVELS, formatCourseLevelShort } from "../../../utils/englishLevels";
-import { isTeacherPackAudience } from "../../../utils/courseQuestions";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3003";
 
@@ -1490,9 +1489,7 @@ const FormularioEditarModal = ({
         precioInfoproducto: priceNum,
         precioVenta: priceNum,
         archivosInfoproducto: cleanFiles,
-        speakingActivities: isTeacherPackAudience(editado.audience)
-          ? editado.speakingActivities || []
-          : [],
+        speakingActivities: editado.speakingActivities || [],
         esInfoproducto: true,
         fechaActualizacionPrecio: new Date().toISOString().split("T")[0],
         variantes: [
@@ -1575,11 +1572,7 @@ const FormularioEditarModal = ({
         </div>
 
         {/* ── NAVEGACIÓN DIRECTA EN SECCIONES INTUITIVAS ── */}
-        <div
-          className={`bg-white border-b border-[#ECECE6] px-6 py-3 grid grid-cols-1 ${
-            isTeacherPackAudience(editado.audience) ? "sm:grid-cols-3" : "sm:grid-cols-2"
-          } gap-2.5 shrink-0`}
-        >
+        <div className="bg-white border-b border-[#ECECE6] px-6 py-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 shrink-0">
           {[
             {
               num: 1,
@@ -1591,15 +1584,11 @@ const FormularioEditarModal = ({
               title: `2. Archivos (${editado.archivosInfoproducto?.length || 0})`,
               sub: "PowerPoint (.pptx), PDF (.pdf) y Word (.docx)"
             },
-            ...(isTeacherPackAudience(editado.audience)
-              ? [
-                  {
-                    num: 3,
-                    title: `3. Escenarios y Preguntas IA (${scenarios.length})`,
-                    sub: "Modificar preguntas, hints, vocabulario o generar con PDF"
-                  }
-                ]
-              : [])
+            {
+              num: 3,
+              title: `3. Escenarios y Preguntas IA (${scenarios.length})`,
+              sub: "Modificar preguntas, hints, vocabulario o generar con PDF"
+            }
           ].map((item) => {
             const active = step === item.num;
             return (
@@ -2915,19 +2904,16 @@ const InventarioProductos = ({ onOpenHomeGrid }) => {
   const handleQuickAssignHomeCategory = async (producto, nextSlug) => {
     if (!nextSlug || producto.audience === nextSlug) return;
     setUpdatingAudienceId(producto.id);
-    const isNextTeacher = isTeacherPackAudience(nextSlug);
     try {
       await axios.put(`${API_URL}/products/${producto.id}`, {
-        audience: nextSlug,
-        ...(!isNextTeacher ? { speakingActivities: [] } : {})
+        audience: nextSlug
       });
       setProductos((prev) =>
         prev.map((p) =>
           p.id === producto.id
             ? {
                 ...p,
-                audience: nextSlug,
-                ...(!isNextTeacher ? { speakingActivities: [] } : {})
+                audience: nextSlug
               }
             : p
         )
@@ -3621,17 +3607,13 @@ const InventarioProductos = ({ onOpenHomeGrid }) => {
                           <FiFileText className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
                           {filesCount} archivo(s) (PPT / PDF / Word)
                         </span>
-                        {isTeacherPackAudience(currentHomeSlug) && (
-                          <>
-                            <span className="text-neutral-300 hidden sm:inline">•</span>
-                            <span className="inline-flex items-center gap-1.5 text-neutral-700 font-medium whitespace-nowrap">
-                              <FiMic className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
-                              {scenariosList.length > 0
-                                ? `${scenariosList.length} escenarios · ${questionsCount} preguntas IA`
-                                : "Sin escenarios creados"}
-                            </span>
-                          </>
-                        )}
+                        <span className="text-neutral-300 hidden sm:inline">•</span>
+                        <span className="inline-flex items-center gap-1.5 text-neutral-700 font-medium whitespace-nowrap">
+                          <FiMic className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+                          {scenariosList.length > 0
+                            ? `${scenariosList.length} escenarios · ${questionsCount} preguntas IA`
+                            : "Sin escenarios creados"}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -3762,38 +3744,34 @@ const InventarioProductos = ({ onOpenHomeGrid }) => {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {isTeacherPackAudience(currentHomeSlug) && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={extractingPdfCourseId === producto.id}
-                          onClick={() => handleTriggerCardPdfExtract(producto)}
-                          className="h-9 px-3.5 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6] transition-colors disabled:opacity-60 whitespace-nowrap"
-                          title="Subir un PDF para extraer exactamente sus escenarios y preguntas (o generarlos con IA)"
-                        >
-                          {extractingPdfCourseId === producto.id ? (
-                            <>
-                              <FiRefreshCcw className="w-3.5 h-3.5 animate-spin" />
-                              <span>Extrayendo PDF...</span>
-                            </>
-                          ) : (
-                            <>
-                              <FiUploadCloud className="w-3.5 h-3.5" />
-                              <span>Extraer Preguntas de PDF</span>
-                            </>
-                          )}
-                        </button>
+                    <button
+                      type="button"
+                      disabled={extractingPdfCourseId === producto.id}
+                      onClick={() => handleTriggerCardPdfExtract(producto)}
+                      className="h-9 px-3.5 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6] transition-colors disabled:opacity-60 whitespace-nowrap"
+                      title="Subir un PDF para extraer exactamente sus escenarios y preguntas (o generarlos con IA)"
+                    >
+                      {extractingPdfCourseId === producto.id ? (
+                        <>
+                          <FiRefreshCcw className="w-3.5 h-3.5 animate-spin" />
+                          <span>Extrayendo PDF...</span>
+                        </>
+                      ) : (
+                        <>
+                          <FiUploadCloud className="w-3.5 h-3.5" />
+                          <span>Extraer Preguntas de PDF</span>
+                        </>
+                      )}
+                    </button>
 
-                        <button
-                          type="button"
-                          onClick={() => setEditModalState({ product: producto, initialTab: 3 })}
-                          className="h-9 px-3.5 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6] transition-colors whitespace-nowrap"
-                          title="Ir directo a modificar preguntas y escenarios IA"
-                        >
-                          <FiMic className="w-3.5 h-3.5" /> Editar Preguntas IA
-                        </button>
-                      </>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setEditModalState({ product: producto, initialTab: 3 })}
+                      className="h-9 px-3.5 text-xs font-medium rounded-xl inline-flex items-center justify-center gap-2 bg-white border border-[#E2E2DC] text-neutral-700 hover:bg-[#FAF9F6] transition-colors whitespace-nowrap"
+                      title="Ir directo a modificar preguntas y escenarios IA"
+                    >
+                      <FiMic className="w-3.5 h-3.5" /> Editar Preguntas IA
+                    </button>
 
                     <button
                       type="button"

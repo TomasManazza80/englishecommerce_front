@@ -41,7 +41,6 @@ import {
 } from "../../../utils/mapPrintPolicy";
 import { uploadAndPrepareCourseFile } from "../../../utils/courseFileUtils";
 import { ENGLISH_LEVELS, formatCourseLevelShort } from "../../../utils/englishLevels";
-import { isTeacherPackAudience } from "../../../utils/courseQuestions";
 import { DEFAULT_HOME_CATEGORIES } from "../../../utils/homeCategoryUtils";
 import PackAccessDurationField from "../../../components/admin/PackAccessDurationField";
 
@@ -1138,11 +1137,8 @@ export default function CargaDeProductos() {
     setSavingCourse(true);
     try {
       const cleanFiles = (nuevoProducto.archivosInfoproducto || []).map(({ _pdfBase64, ...rest }) => rest);
-      const isTeacherPack = isTeacherPackAudience(nuevoProducto.audience);
-      const scenariosToSave = isTeacherPack
-        ? Array.isArray(nuevoProducto.speakingActivities)
-          ? nuevoProducto.speakingActivities
-          : []
+      const scenariosToSave = Array.isArray(nuevoProducto.speakingActivities)
+        ? nuevoProducto.speakingActivities
         : [];
 
       const priceNum = Number(nuevoProducto.precioInfoproducto) || 0;
@@ -1186,9 +1182,10 @@ export default function CargaDeProductos() {
 
       Swal.fire({
         title: "¡Curso Creado con Éxito!",
-        html: isTeacherPack
-          ? `El pack docente <b>"${nuevoProducto.nombre}"</b> (${matLabel}) se guardó con <b>${cleanFiles.length} archivo(s)</b> y <b>${scenariosToSave.length} escenario(s)</b>.`
-          : `El curso <b>"${nuevoProducto.nombre}"</b> (${matLabel}) se guardó con <b>${cleanFiles.length} archivo(s)</b>.`,
+        html:
+          scenariosToSave.length > 0
+            ? `El curso <b>"${nuevoProducto.nombre}"</b> (${matLabel}) se guardó con <b>${cleanFiles.length} archivo(s)</b> y <b>${scenariosToSave.length} escenario(s)</b>.`
+            : `El curso <b>"${nuevoProducto.nombre}"</b> (${matLabel}) se guardó con <b>${cleanFiles.length} archivo(s)</b>.`,
         icon: "success",
         confirmButtonColor: "#0f172a"
       });
@@ -1216,7 +1213,6 @@ export default function CargaDeProductos() {
   const selectedQuestion =
     selectedScenario?.questions?.[activeQuestionIdx] || selectedScenario?.questions?.[0] || null;
 
-  const isTeacherSelected = isTeacherPackAudience(nuevoProducto.audience);
   const visibleSteps = [
     {
       num: 1,
@@ -1230,23 +1226,13 @@ export default function CargaDeProductos() {
       title: "2. Archivos (PPT, PDF, Word)",
       sub: `${nuevoProducto.archivosInfoproducto.length} archivo(s) cargado(s)`
     },
-    ...(isTeacherSelected
-      ? [
-          {
-            num: 3,
-            title: "3. Escenarios Docentes (IA / PDF)",
-            sub: `${currentScenarios.length} escenario(s) interactivo(s)`
-          }
-        ]
-      : [])
-  ];
-  const maxStep = isTeacherSelected ? 3 : 2;
-
-  useEffect(() => {
-    if (!isTeacherSelected && step > 2) {
-      setStep(2);
+    {
+      num: 3,
+      title: "3. Escenarios y Preguntas (IA / PDF)",
+      sub: `${currentScenarios.length} escenario(s) interactivo(s)`
     }
-  }, [isTeacherSelected, step]);
+  ];
+  const maxStep = 3;
 
   return (
     <div className="p-6 space-y-6 max-w-7xl mx-auto bg-[#E8E6DF] rounded-2xl font-['Inter',sans-serif] text-neutral-900">
@@ -1319,7 +1305,7 @@ export default function CargaDeProductos() {
       </div>
 
       {/* ── BARRA DE PASOS NAVEGABLES ── */}
-      <div className={`grid grid-cols-1 ${isTeacherSelected ? "sm:grid-cols-3" : "sm:grid-cols-2"} gap-4`}>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         {visibleSteps.map((item) => {
           const isActive = step === item.num;
           const isDone =
@@ -1986,7 +1972,7 @@ export default function CargaDeProductos() {
         {/* =================================================================== */}
         {/* PASO 3: GENERAR EJERCICIOS CON IA DESDE UN PDF                      */}
         {/* =================================================================== */}
-        {step === 3 && isTeacherSelected && (
+        {step === 3 && (
           <motion.div
             key="step3"
             initial={{ opacity: 0, y: 6 }}

@@ -176,14 +176,6 @@ export function isTeacherPackAudience(audience = "") {
 }
 
 export function resolveCourseScenarios(course) {
-  // Si el curso tiene una audiencia definida que NO es para docentes, no debe exponer escenarios
-  if (course?.audience && !isTeacherPackAudience(course.audience)) {
-    return {
-      scenarios: [],
-      hasCustomQuestions: false
-    };
-  }
-
   const custom = normalizeCourseScenarios(course?.speakingActivities);
   if (custom.length > 0) {
     return {

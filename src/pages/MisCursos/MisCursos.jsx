@@ -40,8 +40,7 @@ import {
 } from "../../utils/mapPrintPolicy";
 import {
   resolveCourseScenarios,
-  normalizeCourseScenarios,
-  isTeacherPackAudience
+  normalizeCourseScenarios
 } from "../../utils/courseQuestions";
 import { formatCourseLevelShort } from "../../utils/englishLevels";
 import {
@@ -1981,9 +1980,7 @@ export default function MisCursos({
                               <span className="text-[11px] sm:text-xs font-semibold text-outline uppercase tracking-wider">
                                 {(() => {
                                   const filesLen = curso.archivos?.length || 0;
-                                  const scLen = isTeacherPackAudience(curso.audience)
-                                    ? normalizeCourseScenarios(curso.speakingActivities).length
-                                    : 0;
+                                  const scLen = normalizeCourseScenarios(curso.speakingActivities).length;
                                   return `${filesLen} ${filesLen === 1 ? "Material adjunto" : "Materiales adjuntos"}${
                                     scLen > 0 ? ` • ${scLen} Escenarios IA` : ""
                                   }`;
@@ -2798,7 +2795,7 @@ export default function MisCursos({
 
                   {/* MÓDULO DE ESCENARIOS DEBAJO DEL VISOR DE ARCHIVOS */}
                   {!activeScenario ? (
-                    (!selectedFile || (canEditCourseQuestions && isTeacherPackAudience(selectedCourse?.audience))) && (
+                    (!selectedFile || canEditCourseQuestions) && (
                       <div
                         id="speaking-scenarios-module"
                         data-testid="interactive-exercises-container"
@@ -2811,10 +2808,10 @@ export default function MisCursos({
                           </h2>
                           <p className="text-xs text-on-surface-variant max-w-md mx-auto">
                             {selectedFile
-                              ? "Este pack para docentes aún no tiene escenarios cargados."
+                              ? "Este curso aún no tiene escenarios cargados."
                               : "Este curso no tiene escenarios interactivos configurados."}
                           </p>
-                          {canEditCourseQuestions && isTeacherPackAudience(selectedCourse?.audience) && (
+                          {canEditCourseQuestions && (
                             <div className="pt-2">
                               <button
                                 type="button"
@@ -2822,7 +2819,7 @@ export default function MisCursos({
                                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-primary-container text-white text-xs font-bold hover:brightness-110 transition-all"
                               >
                                 <span className="material-symbols-outlined text-[15px]">edit</span>
-                                <span>Agregar escenarios al pack docente</span>
+                                <span>Agregar escenarios IA al curso</span>
                               </button>
                             </div>
                           )}
